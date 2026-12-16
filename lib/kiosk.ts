@@ -8,6 +8,10 @@
 // other screen, table and function is closed to it, as it is to any signed-out
 // visitor. The app also keeps a kiosk device on /kiosk (KioskLock in
 // app/_layout.tsx) until the starter's password ends it (kiosk-exit).
+//
+// Open kiosks (migration 205): not tied to a meeting, started by an adult at a
+// location, PIN always asked, key valid 30 days; any adult of the team ends or
+// renews it on the device with their own email and password.
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { Platform } from 'react-native'
 import { supabase } from './supabase'
@@ -52,6 +56,11 @@ const START_ERRORS: Record<string, string> = {
   not_signed_in: 'Sign in again first.',
   location_required: 'Pick the location this kiosk is at.',
   bad_location: 'That location is no longer in use. Pick another.',
+  hours_off: 'Hours is turned off for your team.',
+}
+const OPEN_START_ERRORS: Record<string, string> = {
+  forbidden: 'Only the team admin and mentors can start an open kiosk.',
+  too_many: 'Your team already has 5 open kiosks running. Stop one first.',
 }
 
 // Starts the kiosk and signs this device out; the caller then goes to /kiosk. Owner,
@@ -60,18 +69,30 @@ const START_ERRORS: Record<string, string> = {
 // then cleared from the device, and the kiosk key is stored only once no session is left.
 const NOT_SIGNED_OUT = 'Could not sign you out on this device, so the kiosk was not started. Check the connection and try again.'
 
-export async function startKiosk(meetingId: string, locationId: string | null = null): Promise<{ ok: true } | { ok: false; error: string }> {
+type StartResult = { ok: true } | { ok: false; error: string }
+
+export function startKiosk(meetingId: string, locationId: string | null = null): Promise<StartResult> {
+  // Every sign-in on this kiosk gets this location (migration 204).
+  return startWith('kiosk_start', { p_meeting: meetingId, p_location: locationId }, START_ERRORS)
+}
+
+/** An open kiosk (migration 205): adults only, at a location, not tied to a meeting. */
+export function startOpenKiosk(teamNumber: number, locationId: string | null = null): Promise<StartResult> {
+  return startWith('kiosk_start_open', { p_team: teamNumber, p_location: locationId }, { ...START_ERRORS, ...OPEN_START_ERRORS })
+}
+
+async function startWith(fn: 'kiosk_start' | 'kiosk_start_open', args: Record<string, unknown>,
+                         errors: Record<string, string>): Promise<StartResult> {
   const { data: { session } } = await supabase.auth.getSession()
-  if (!session) return { ok: false, error: START_ERRORS.not_signed_in }
+  if (!session) return { ok: false, error: errors.not_signed_in }
   // Signing out deletes what this device keeps for the starter: never unsent entries.
   if ((await queuedFor(session.user.id)).length) return { ok: false, error: WAITING }
   try { await saveKioskToken('0'); await clearKioskToken() } catch { return { ok: false, error: NO_STORAGE } }
-  // Every sign-in on this kiosk gets this location (migration 204).
-  const { data, error } = await supabase.rpc('kiosk_start', { p_meeting: meetingId, p_location: locationId })
+  const { data, error } = await supabase.rpc(fn, args)
   if (error) return { ok: false, error: 'Could not start the kiosk. Try again.' }
   const r = data as { ok: boolean; token?: string; kiosk_id?: string; error?: string }
   if (!r?.ok || !r.token || !TOKEN_RE.test(r.token)) {
-    return { ok: false, error: START_ERRORS[r?.error ?? ''] ?? 'Could not start the kiosk. Try again.' }
+    return { ok: false, error: errors[r?.error ?? ''] ?? 'Could not start the kiosk. Try again.' }
   }
   // Nothing may be waiting that the sign-out would strand (another tab may have saved one since).
   const s = storedSessionNow()
@@ -109,7 +130,7 @@ export async function dropSessionOnKiosk(): Promise<void> {
   if (storedSessionNow()) await deviceSignOut({ scope: 'local', keepWaiting: true })
 }
 
-export type KioskState = 'active' | 'not_yet' | 'ended' | 'expired' | 'meeting_ended' | 'team_inactive' | 'invalid'
+export type KioskState = 'active' | 'not_yet' | 'ended' | 'expired' | 'meeting_ended' | 'team_inactive' | 'closed' | 'invalid'
 
 export type KioskInfo = {
   state: KioskState
@@ -118,6 +139,9 @@ export type KioskInfo = {
   closes_at?: string
   require_pin?: boolean
   location_name?: string | null
+  /** 'open': not tied to a meeting (205); its key runs out at expires_at. */
+  mode?: 'meeting' | 'open'
+  expires_at?: string | null
 }
 
 export async function kioskInfo(token: string): Promise<KioskInfo | null> {
@@ -151,14 +175,18 @@ export async function kioskSign(token: string, userId: string, action: 'in' | 'o
   return data as KioskSignResult
 }
 
-// Leaves kiosk mode with the starter's password. On success the starter is
-// signed in again on this device (the function hands back their new session).
-export async function exitKiosk(token: string, password: string, captchaToken: string | null):
-  Promise<{ ok: true } | { ok: false; error: string }> {
+// Leaves kiosk mode with the starter's password (an open kiosk: any adult's
+// email and password). On success that person is signed in again on this
+// device (the function hands back their new session). action 'renew' (open
+// kiosks) extends the key by 30 days instead and keeps the kiosk running.
+export async function exitKiosk(token: string, password: string, captchaToken: string | null,
+                                opts: { email?: string; action?: 'exit' | 'renew' } = {}):
+  Promise<{ ok: true; renewedUntil?: string } | { ok: false; error: string }> {
   const { data, error } = await supabase.functions.invoke('kiosk-exit', {
-    body: { token, password, captcha_token: captchaToken ?? undefined },
+    body: { token, password, captcha_token: captchaToken ?? undefined, email: opts.email, action: opts.action ?? 'exit' },
   })
   const payload = await readFnPayload(data, error)
+  if (payload?.renewed) return { ok: true, renewedUntil: payload.expires_at as string }
   if (payload?.ended) {
     await clearKioskToken()
     const s = payload.session as { access_token: string; refresh_token: string } | null
@@ -168,7 +196,9 @@ export async function exitKiosk(token: string, password: string, captchaToken: s
     return { ok: true }
   }
   switch (payload?.error) {
-    case 'wrong_password': return { ok: false, error: "That isn't the password of the person who started this kiosk." }
+    case 'wrong_password': return { ok: false, error: opts.email !== undefined
+      ? "That isn't the email and password of an adult on this team."
+      : "That isn't the password of the person who started this kiosk." }
     case 'locked': return { ok: false, error: `Too many wrong passwords. Try again after ${fmtTime(payload.locked_until)}.` }
     case 'captcha': return { ok: false, error: 'Please complete the captcha.' }
     case 'rate_limited': return { ok: false, error: 'Too many attempts. Wait a minute and try again.' }

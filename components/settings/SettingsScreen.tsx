@@ -30,6 +30,7 @@ import { PageTitle } from '../ui/PageTitle'
 import { OnOffTrack, SettingsChip, SettingsRow } from '../ui/SettingsRow'
 import { FeatureControls } from './FeatureControls'
 import { LocationsPanel } from './LocationsPanel'
+import { OpenKioskSettingsPanel } from './OpenKioskSettingsPanel'
 import { useTeamModules } from '../../lib/teamModules'
 import { READABLE_WIDTH, titleInset } from '../../lib/pageHeader'
 import { supabase } from '../../lib/supabase'
@@ -1198,6 +1199,7 @@ export default function Settings() {
       case 'attendance': return (
         <View style={{ gap: 12 }}>
           {settingsAccess.isAdult && !!currentTeamNumber && settingsModules.isOn('hours') && <LocationsPanel teamNumber={currentTeamNumber} />}
+          {isTeamAdminOfCurrentTeam && !!currentTeamNumber && settingsModules.isOn('hours') && <OpenKioskSettingsPanel teamNumber={currentTeamNumber} />}
           {isTeamAdminOfCurrentTeam && !!currentTeamNumber && <KioskPinSettingPanel teamNumber={currentTeamNumber} />}
           {settingsAccess.isStudent && !!currentTeamNumber && <AttendancePinPanel teamNumber={currentTeamNumber} />}
         </View>

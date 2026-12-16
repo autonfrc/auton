@@ -242,6 +242,8 @@ export function clockInErrorText(code: string | undefined, retryAfter?: number):
   switch (code) {
     case 'invalid_code': return 'Invalid code. Check the code and try again.'
     case 'already_in': return "You're already clocked in to this meeting."
+    // Migration 205: one place at a time.
+    case 'in_open_hours': return "You're signed in at an open kiosk. Sign out there first."
     case 'slow_down': {
       const min = Math.max(1, Math.ceil((retryAfter ?? 900) / 60))
       return `Too many wrong codes. Try again in ${min} minute${min === 1 ? '' : 's'}.`

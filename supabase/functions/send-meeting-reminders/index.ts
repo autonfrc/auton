@@ -48,6 +48,7 @@ Deno.serve(withCors(async (req) => {
   const { data: meetings, error: meetingsErr } = await admin
     .from('meetings')
     .select('id, team_number, title, starts_at')
+    .eq('kind', 'meeting')
     .gte('starts_at', windowStart)
     .lte('starts_at', windowEnd)
 

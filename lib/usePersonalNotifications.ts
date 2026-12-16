@@ -159,6 +159,7 @@ export function usePersonalNotifications(teamNumber: number | null) {
         .from('meetings')
         .select('id, title, starts_at')
         .eq('team_number', teamNumber)
+        .eq('kind', 'meeting')
         .gte('starts_at', now)
         .lte('starts_at', soonCutoff)
         .order('starts_at', { ascending: true }),

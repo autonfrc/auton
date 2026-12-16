@@ -8,6 +8,11 @@ import { PasswordReveal, REVEAL_PAD } from '../components/ui/PasswordReveal'
 // (one large Sign in / Sign out button, with the student's PIN when the team
 // requires one). Leaving needs the starter's password (kiosk-exit), which signs
 // the starter back in. KioskLock (app/_layout.tsx) keeps the device here.
+//
+// An open kiosk (migration 205) has no meeting: "Open hours" at its location,
+// PIN always asked; outside the team's open window it says Closed and only
+// signs people out. Any adult of the team exits or renews its 30-day key with
+// their own email and password.
 import { PageTitleHead } from '../components/ui/PageTitleHead'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Platform, Pressable, ScrollView, Text, TextInput as RNTextInput, View } from 'react-native'
@@ -50,7 +55,14 @@ type Mode =
   | { kind: 'confirm'; person: KioskPerson }
   | { kind: 'done'; text: string; sub: string }
 
-const ENDED_TEXT: Record<Exclude<KioskState, 'active' | 'not_yet'>, { title: string; body: string }> = {
+const RENEW_WARN_DAYS = 5     // an open kiosk warns this long before its key runs out
+
+const OPEN_ENDED_TEXT: Partial<Record<KioskState, { title: string; body: string }>> = {
+  ended:   { title: 'This kiosk has ended', body: 'An adult stopped it, or Hours was turned off.' },
+  expired: { title: 'This kiosk\u2019s key ran out', body: 'Open kiosk keys last 30 days unless an adult renews them. An adult can start a new one from Hours.' },
+}
+
+const ENDED_TEXT: Record<Exclude<KioskState, 'active' | 'not_yet' | 'closed'>, { title: string; body: string }> = {
   ended:         { title: 'This kiosk has ended', body: 'It was stopped, or someone signed out of kiosk mode on another tab.' },
   expired:       { title: 'This kiosk has closed', body: 'Kiosk sign-in closes 2 hours after the meeting ends.' },
   meeting_ended: { title: 'This meeting has ended', body: 'Everyone still signed in was signed out when the meeting ended.' },
@@ -103,6 +115,10 @@ export default function Kiosk() {
   const [error, setError] = useState('')
 
   const [exitOpen, setExitOpen] = useState(false)
+  // Open kiosks: the same form renews the key instead of exiting.
+  const [exitAction, setExitAction] = useState<'exit' | 'renew'>('exit')
+  const [email, setEmail] = useState('')
+  const [renewedNote, setRenewedNote] = useState('')
   const [password, setPassword] = useState('')
   const [captchaToken, setCaptchaToken] = useState<string | null>(null)
   const captchaRef = useRef<CaptchaHandle>(null)
@@ -142,9 +158,13 @@ export default function Kiosk() {
     setMode({ kind: 'search' })
   }
 
+  const isOpen = info?.mode === 'open'
+  // Outside an open kiosk's window people can still find themselves to sign out.
+  const canSearch = info?.state === 'active' || (isOpen && info?.state === 'closed')
+
   // ── Search ───────────────────────────────────────────────────────────────
   useEffect(() => {
-    if (!token || info?.state !== 'active') return
+    if (!token || !canSearch) return
     const q = query.trim()
     const seq = ++searchSeq.current
     if (q.length < 2) { setResults([]); setSearching(false); return }
@@ -161,7 +181,7 @@ export default function Kiosk() {
       setResults(r.results)
     }, 250)
     return () => clearTimeout(t)
-  }, [query, token, info?.state, retryTick])
+  }, [query, token, canSearch, retryTick])
 
   // Slowed down: try the same search again once the wait is over.
   useEffect(() => {
@@ -211,7 +231,14 @@ export default function Kiosk() {
         : { kind: 'done', text: 'Signed out', sub: [`See you next time, ${first}.`, fmtMinutes(r.minutes)].filter(Boolean).join(' ') })
       return
     }
-    if (r.state) { noLongerActive(r.state); return }
+    if (r.state) {
+      if (r.state === 'closed') {
+        setInfo((prev) => ({ ...(prev ?? {}), state: 'closed' }))
+        setError('Signing in is closed right now. Come back during open hours.')
+        return
+      }
+      noLongerActive(r.state); return
+    }
     setPin('')
     switch (r.error) {
       case 'already_in':
@@ -229,7 +256,22 @@ export default function Kiosk() {
       case 'pin_not_set':
         // A14: a kiosk a student started always asks for PINs, whatever the
         // team setting, so say "this kiosk", and name the exact place to set one.
-        setError('This kiosk asks for an attendance PIN, and you have not set one yet. On your own phone, open Settings > Hours & Attendance and set a 4-digit PIN, then try again. You can also sign in with the meeting code.')
+        setError(isOpen
+          ? 'This kiosk asks for an attendance PIN, and you have not set one yet. On your own phone, open Settings > Hours & Attendance and set a 4-digit PIN, then try again.'
+          : 'This kiosk asks for an attendance PIN, and you have not set one yet. On your own phone, open Settings > Hours & Attendance and set a 4-digit PIN, then try again. You can also sign in with the meeting code.')
+        return
+      case 'in_meeting':
+        setError('You are signed in to a meeting right now. Sign out of it first.')
+        return
+      case 'in_open_hours':
+        setError('You are signed in at an open kiosk. Sign out there first.')
+        return
+      case 'auto_closed':
+        setMode({ kind: 'confirm', person: { ...person, signed_in: false } })
+        setError('You were already signed out automatically (the day\u2019s cutoff or the longest session passed). An adult will check your time.')
+        return
+      case 'slow_down':
+        setError('Lots of sign-ins on this kiosk right now. Wait a few seconds and try again.')
         return
       case 'not_member':
         setError('This name is not on the team any more.')
@@ -245,8 +287,13 @@ export default function Kiosk() {
     router.replace('/(auth)/login')
   }
 
+  function openExit(action: 'exit' | 'renew') {
+    setExitAction(action); setExitError(''); setPassword(''); setEmail(''); setExitOpen(true)
+  }
+
   async function submitExit() {
     if (!token) return
+    if (isOpen && !email.trim()) { setExitError('Enter your email.'); return }
     if (!password) { setExitError('Enter the password.'); return }
     setExiting(true)
     setExitError('')
@@ -254,8 +301,14 @@ export default function Kiosk() {
     // waits for it (VERIFYING... on the button). The captcha is still required.
     const ctoken = await awaitCaptcha(captchaRef, setVerifying)
     if (CAPTCHA_ENABLED && !ctoken) { setExiting(false); setExitError(CAPTCHA_FAILED_MESSAGE); return }
-    const r = await exitKiosk(token, password, ctoken)
+    const r = await exitKiosk(token, password, ctoken, isOpen ? { email: email.trim(), action: exitAction } : {})
     setExiting(false)
+    if (r.ok && r.renewedUntil) {
+      setExitOpen(false); setPassword(''); setEmail('')
+      setRenewedNote(`Renewed. This kiosk now runs until ${new Date(r.renewedUntil).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}.`)
+      refreshInfo()
+      return
+    }
     if (r.ok) {
       setExitOpen(false)
       router.replace('/')
@@ -268,7 +321,9 @@ export default function Kiosk() {
 
   // ── Render ───────────────────────────────────────────────────────────────
   const state = info?.state
-  const endedCopy = state && state !== 'active' && state !== 'not_yet' ? ENDED_TEXT[state] : null
+  const endedCopy = state && state !== 'active' && state !== 'not_yet' && state !== 'closed'
+    ? (isOpen ? OPEN_ENDED_TEXT[state] : undefined) ?? ENDED_TEXT[state] : null
+  const keyDaysLeft = isOpen && info?.expires_at ? Math.ceil((Date.parse(info.expires_at) - Date.now()) / 86_400_000) : null
 
   let body: React.ReactNode
   if (token === undefined || (token && !info && !offline)) {
@@ -335,6 +390,11 @@ export default function Kiosk() {
         {!!error && (
           <Text style={{ fontFamily: SANS, fontSize: 15, lineHeight: 21, color: cv('var(--danger)', DANGER) as any }}>{error}</Text>
         )}
+        {state === 'closed' && !p.signed_in ? (
+          <Text testID="kiosk-closed-note" style={{ fontFamily: SANS, fontSize: 17, lineHeight: 24, color: cv('var(--muted)', MUTED) as any }}>
+            Signing in is closed right now. Come back during open hours.
+          </Text>
+        ) : (
         <Pressable
           onPress={sign}
           disabled={signing}
@@ -352,6 +412,7 @@ export default function Kiosk() {
             {signing ? '…' : p.signed_in ? 'SIGN OUT' : 'SIGN IN'}
           </Text>
         </Pressable>
+        )}
         <View style={{ flexDirection: 'row' }}>
           <Chip label="NOT ME" onPress={backToSearch} testID="kiosk-cancel" />
         </View>
@@ -361,6 +422,14 @@ export default function Kiosk() {
     const q = query.trim()
     body = (
       <View style={{ gap: 16, paddingTop: 24 }}>
+        {state === 'closed' && (
+          <View testID="kiosk-closed" style={{ gap: 6 }}>
+            <Text style={{ fontFamily: SANS, fontSize: big ? 28 : 22, fontWeight: '600', color: cv('var(--fg)', FG) as any }}>Closed</Text>
+            <Text style={{ fontFamily: SANS, fontSize: 15, lineHeight: 22, color: cv('var(--muted)', MUTED) as any }}>
+              Signing in is closed outside the team&rsquo;s open hours. If you are still signed in, find your name to sign out.
+            </Text>
+          </View>
+        )}
         <TextInput
           ref={searchRef}
           value={query}
@@ -435,7 +504,10 @@ export default function Kiosk() {
           )}
         </View>
         {!!token && !endedCopy && (
-          <Chip label="EXIT" onPress={() => { setExitError(''); setPassword(''); setExitOpen(true) }} testID="kiosk-exit" />
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {isOpen && <Chip label="RENEW" onPress={() => openExit('renew')} testID="kiosk-renew" />}
+            <Chip label="EXIT" onPress={() => openExit('exit')} testID="kiosk-exit" />
+          </View>
         )}
       </View>
 
@@ -445,6 +517,14 @@ export default function Kiosk() {
             <Text testID="kiosk-slow-down" style={{ fontFamily: SANS, fontSize: 15, color: cv('var(--warn)', theme.colors.warn) as any, paddingTop: 16 }}>
               Lots of searching on this kiosk right now. Wait a few seconds; it will search again by itself.
             </Text>
+          )}
+          {!endedCopy && keyDaysLeft !== null && keyDaysLeft <= RENEW_WARN_DAYS && (
+            <Text testID="kiosk-key-warning" style={{ fontFamily: SANS, fontSize: 15, lineHeight: 21, color: cv('var(--warn)', theme.colors.warn) as any, paddingTop: 16 }}>
+              {`This kiosk stops working in ${keyDaysLeft <= 1 ? 'less than a day' : `${keyDaysLeft} days`}. An adult on the team can tap RENEW and sign in to keep it running.`}
+            </Text>
+          )}
+          {!!renewedNote && (
+            <Text style={{ fontFamily: SANS, fontSize: 15, color: cv('var(--ok)', OK) as any, paddingTop: 16 }}>{renewedNote}</Text>
           )}
           {offline && (
             <Text style={{ fontFamily: SANS, fontSize: 13, color: cv('var(--warn)', theme.colors.warn) as any, paddingTop: 16 }}>
@@ -459,15 +539,32 @@ export default function Kiosk() {
         visible={exitOpen}
         onClose={() => setExitOpen(false)}
         busy={exiting}
-        title="Exit Kiosk"
+        title={exitAction === 'renew' ? 'Renew Kiosk' : 'Exit Kiosk'}
         footer={(
           <>
             <ModalBtn label="CANCEL" variant="secondary" onPress={() => setExitOpen(false)} disabled={exiting} />
-            <ModalBtn label={verifying ? 'VERIFYING…' : exiting ? 'CHECKING…' : 'EXIT KIOSK'} variant="neutral" onPress={submitExit} disabled={exiting} loading={exiting && !verifying} />
+            <ModalBtn label={verifying ? 'VERIFYING…' : exiting ? 'CHECKING…' : exitAction === 'renew' ? 'RENEW FOR 30 DAYS' : 'EXIT KIOSK'} variant="neutral" onPress={submitExit} disabled={exiting} loading={exiting && !verifying} />
           </>
         )}
       >
-        <ModalBody>Enter the password of the person who started this kiosk. They will be signed in on this device again.</ModalBody>
+        <ModalBody>{!isOpen
+          ? 'Enter the password of the person who started this kiosk. They will be signed in on this device again.'
+          : exitAction === 'renew'
+            ? 'An adult on the team (the team admin or a mentor) signs in to keep this kiosk running for 30 more days. Nobody stays signed in on this device.'
+            : 'Any adult on the team (the team admin or a mentor) can exit with their own email and password. They will be signed in on this device.'}</ModalBody>
+        {isOpen && (
+          <TextInput
+            value={email}
+            onChangeText={setEmail}
+            autoComplete="email"
+            keyboardType="email-address"
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder="you@example.com"
+            testID="kiosk-exit-email"
+            style={{ marginTop: 12 }}
+          />
+        )}
         <PasswordReveal>{(hidden) => (
         <TextInput
           value={password}
@@ -483,7 +580,9 @@ export default function Kiosk() {
         <Captcha ref={captchaRef} onToken={setCaptchaToken} />
         {!!exitError && <ModalError>{exitError}</ModalError>}
         <Text style={{ fontFamily: SANS, fontSize: 12, lineHeight: 18, color: cv('var(--muted)', theme.colors.textMid) as any, marginTop: 8 }}>
-          Forgot it? A mentor can stop this kiosk from the meeting page on their own phone, and it closes by itself 2 hours after the meeting ends.
+          {isOpen
+            ? 'Forgot it? An adult can stop this kiosk from Hours on their own phone.'
+            : 'Forgot it? A mentor can stop this kiosk from the meeting page on their own phone, and it closes by itself 2 hours after the meeting ends.'}
         </Text>
         <CaptchaNotice captchaRef={captchaRef} />
       </ModalSheet>

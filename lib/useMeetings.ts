@@ -21,6 +21,9 @@ export type Meeting = {
   // upcoming meeting — lets a meeting open ahead of its scheduled starts_at
   // without changing starts_at itself. Null on every meeting until then.
   started_at: string | null
+  // 'open': a day's hidden "Open hours" record (migration 205), made only by
+  // the open kiosk and never listed with meetings (every list filters kind).
+  kind?: 'meeting' | 'open'
   created_by: string | null
   created_at: string
   // migration 084. Present on every row already — useMeetings selects '*' —
@@ -112,6 +115,7 @@ export function useMeetings(teamNumber: number | null) {
       .from('meetings')
       .select('*')
       .eq('team_number', teamNumber)
+      .eq('kind', 'meeting')
       .order('starts_at', { ascending: false })
 
     if (err) setError(err.message)
@@ -149,6 +153,7 @@ export function useActiveMeeting(teamNumber: number | null) {
         .from('meetings')
         .select('*')
         .eq('team_number', teamNumber)
+        .eq('kind', 'meeting')
         .is('closed_at', null)
         .or(`started_at.not.is.null,starts_at.lte.${now}`)
         .order('starts_at', { ascending: false })
@@ -157,6 +162,7 @@ export function useActiveMeeting(teamNumber: number | null) {
         .from('meetings')
         .select('*')
         .eq('team_number', teamNumber)
+        .eq('kind', 'meeting')
         .is('closed_at', null)
         .is('started_at', null)
         .gt('starts_at', now)

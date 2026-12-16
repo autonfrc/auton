@@ -17,6 +17,9 @@ export type Signin = {
   sub_team_id: string | null   // no longer written (migration 204); kept with its data
   location_id?: string | null
   location_name?: string | null // the location's name when the sign-in was made (204)
+  // An open-hours session the hourly close ended (205), until an adult fixes or checks it.
+  needs_review?: boolean
+  clock_out_source?: string | null
   meetings?: { title: string; starts_at: string; season: number; team_number: number } | null
 }
 
@@ -46,6 +49,9 @@ export type TimelineItem =
       // Signed out automatically (End Meeting, the end-time close or Sign Out
       // Everyone), not by the person: signins.auto_closed.
       autoClosed?: boolean
+      // Open hours (205): signed out by the day's cutoff or the longest session,
+      // waiting for an adult to fix or check it.
+      needsReview?: boolean
       // Optional: only MemberView's own local timeline builder sets it (for
       // the location breakdown/filter, migration 204).
       locationName?: string | null
@@ -339,7 +345,7 @@ export async function fetchUserTimeline(
     meetingIds.length > 0
       ? supabase
           .from('signins')
-          .select('id, meeting_id, clock_in_at, clock_out_at, auto_closed')
+          .select('id, meeting_id, clock_in_at, clock_out_at, auto_closed, needs_review')
           .eq('user_id', userId)
           .in('meeting_id', meetingIds)
       : Promise.resolve({ data: [], error: null }),
@@ -354,7 +360,7 @@ export async function fetchUserTimeline(
 
   const signinItems: TimelineItem[] = (
     (signinsRes.data ?? []) as Array<{
-      id: string; meeting_id: string; clock_in_at: string; clock_out_at: string | null; auto_closed: boolean
+      id: string; meeting_id: string; clock_in_at: string; clock_out_at: string | null; auto_closed: boolean; needs_review?: boolean
     }>
   ).map((s) => ({
     type: 'signin' as const,
@@ -364,6 +370,7 @@ export async function fetchUserTimeline(
     duration: s.clock_out_at ? computeHours(s.clock_in_at, s.clock_out_at) : null,
     isOpen: !s.clock_out_at,
     autoClosed: !!s.clock_out_at && s.auto_closed,
+    needsReview: !!s.needs_review,
   }))
 
   const adjustments = (adjRes.data ?? []) as HourAdjustment[]

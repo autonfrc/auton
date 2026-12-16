@@ -132,7 +132,7 @@ end $$;
 CREATE FUNCTION public.app_min_build() RETURNS integer
     LANGUAGE sql IMMUTABLE
     SET search_path TO ''
-    AS $$ select 3 $$;
+    AS $$ select 4 $$;
 
 CREATE FUNCTION public.apply_signup_membership(p_user uuid, p_team integer, p_role public.team_role, p_via text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
@@ -984,6 +984,7 @@ begin
       from public.meeting_codes mc
       join public.meetings m on m.id = mc.meeting_id
      where mc.code = v_code and mc.active and m.team_number = v_team and m.closed_at is null
+       and m.kind = 'meeting'
      order by mc.generated_at desc
      limit 1;
   end if;
@@ -1000,6 +1001,13 @@ begin
   if exists (select 1 from public.signins
               where meeting_id = v_meeting and user_id = v_uid and clock_out_at is null) then
     return jsonb_build_object('ok', false, 'error', 'already_in', 'meeting_id', v_meeting);
+  end if;
+
+  perform public.close_due_open_signins(v_team, v_uid);
+  if exists (select 1 from public.signins si join public.meetings m on m.id = si.meeting_id
+              where m.team_number = v_team and m.kind = 'open'
+                and si.user_id = v_uid and si.clock_out_at is null) then
+    return jsonb_build_object('ok', false, 'error', 'in_open_hours');
   end if;
 
   v_choice := public.location_choice(v_team, p_location);
@@ -1020,12 +1028,58 @@ CREATE FUNCTION public.close_due_meetings() RETURNS integer
     AS $$
 declare n integer;
 begin
+  perform public.close_due_open_signins();
   update public.meetings m
      set closed_at = public.meeting_close_time(m)
    where m.closed_at is null
+     and m.kind = 'meeting'
      and public.meeting_close_time(m) <= now();
   get diagnostics n = row_count;
   return n;
+end $$;
+
+CREATE FUNCTION public.close_due_open_signins(p_team integer DEFAULT NULL::integer, p_user uuid DEFAULT NULL::uuid) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+declare
+  r       record;
+  v_due   timestamptz;
+  v_n     integer := 0;
+  v_teams jsonb := '{}'::jsonb;
+begin
+  for r in
+    select s.id, s.clock_in_at, m.team_number, m.ends_at, st.max_minutes, st.forgot_policy
+      from public.signins s
+      join public.meetings m on m.id = s.meeting_id
+      cross join lateral public.open_kiosk_settings_of(m.team_number) st
+     where m.kind = 'open' and s.clock_out_at is null
+       and (p_team is null or m.team_number = p_team)
+       and (p_user is null or s.user_id = p_user)
+       and least(m.ends_at, s.clock_in_at + make_interval(mins => st.max_minutes)) <= now()
+       for update of s
+  loop
+    v_due := least(r.ends_at, r.clock_in_at + make_interval(mins => r.max_minutes));
+    update public.signins
+       set clock_out_at = case when r.forgot_policy = 'count' then v_due else clock_in_at end,
+           clock_out_source = case when v_due = r.ends_at then 'open_cutoff' else 'open_max' end,
+           auto_closed = true,
+           needs_review = true
+     where id = r.id;
+    v_n := v_n + 1;
+    v_teams := jsonb_set(v_teams, array[r.team_number::text],
+                         to_jsonb(coalesce((v_teams ->> r.team_number::text)::integer, 0) + 1));
+  end loop;
+  insert into public.audit_log (actor_id, action, subject_type, subject_id, detail)
+  select null, 'open_hours_close', 'team', t.key,
+         jsonb_build_object('team_number', t.key::integer, 'closed', t.value::integer)
+    from jsonb_each_text(v_teams) t;
+  update public.meetings m
+     set closed_at = m.ends_at
+   where m.kind = 'open' and m.closed_at is null and m.ends_at <= now()
+     and (p_team is null or m.team_number = p_team)
+     and not exists (select 1 from public.signins s where s.meeting_id = m.id and s.clock_out_at is null);
+  return v_n;
 end $$;
 
 CREATE FUNCTION public.content_keyword_category(t text) RETURNS text
@@ -1217,12 +1271,14 @@ begin
   for r in
     select k.id
       from public.kiosk_sessions k
-      join public.meetings m on m.id = k.meeting_id
+      left join public.meetings m on m.id = k.meeting_id
       join public.teams t on t.team_number = k.team_number
      where k.ended_at is null
-       and (m.closed_at is not null
-            or t.status <> 'active'::public.team_status
-            or now() >= (select w.closes_at from public.kiosk_window(m.starts_at, m.started_at, m.ends_at) w))
+       and (t.status <> 'active'::public.team_status
+            or (k.mode = 'open' and now() >= k.expires_at)
+            or (k.mode = 'meeting'
+                and (m.closed_at is not null
+                     or now() >= (select w.closes_at from public.kiosk_window(m.starts_at, m.started_at, m.ends_at) w))))
   loop
     if public.kiosk_end(r.id, null, 'expired') then
       n := n + 1;
@@ -1872,13 +1928,16 @@ begin
   update public.kiosk_sessions
      set ended_at = now(), ended_reason = p_reason, ended_by = p_actor
    where id = p_kiosk and ended_at is null
-  returning id, team_number, meeting_id into v;
+  returning id, team_number, meeting_id, mode into v;
   if not found then
     return false;
   end if;
   insert into public.audit_log (actor_id, action, subject_type, subject_id, detail)
-  values (p_actor, 'kiosk_stop', 'meeting', v.meeting_id::text,
-          jsonb_build_object('team_number', v.team_number, 'kiosk_session_id', v.id, 'reason', p_reason));
+  values (p_actor, 'kiosk_stop',
+          case when v.meeting_id is null then 'kiosk' else 'meeting' end,
+          coalesce(v.meeting_id, v.id)::text,
+          jsonb_build_object('team_number', v.team_number, 'kiosk_session_id', v.id, 'reason', p_reason,
+                             'mode', v.mode));
   return true;
 end $$;
 
@@ -1911,13 +1970,11 @@ begin
   if k.state = 'invalid' then
     return jsonb_build_object('ok', false, 'state', 'invalid');
   end if;
-  select l.name into v_loc
-    from public.kiosk_sessions s join public.team_locations l on l.id = s.location_id
-   where s.id = k.kiosk_id;
+  select l.name into v_loc from public.team_locations l where l.id = k.location_id;
   return jsonb_build_object('ok', true, 'state', k.state, 'team_number', k.team_number,
                             'meeting_title', k.meeting_title, 'opens_at', k.opens_at,
                             'closes_at', k.closes_at, 'require_pin', k.require_pin,
-                            'location_name', v_loc);
+                            'location_name', v_loc, 'mode', k.mode, 'expires_at', k.expires_at);
 end $$;
 
 CREATE FUNCTION public.kiosk_location_check() RETURNS trigger
@@ -1935,7 +1992,7 @@ begin
   return new;
 end $$;
 
-CREATE FUNCTION public.kiosk_lookup(p_token text, OUT kiosk_id uuid, OUT team_number integer, OUT meeting_id uuid, OUT state text, OUT opens_at timestamp with time zone, OUT closes_at timestamp with time zone, OUT meeting_title text, OUT require_pin boolean) RETURNS record
+CREATE FUNCTION public.kiosk_lookup(p_token text, OUT kiosk_id uuid, OUT team_number integer, OUT meeting_id uuid, OUT state text, OUT opens_at timestamp with time zone, OUT closes_at timestamp with time zone, OUT meeting_title text, OUT require_pin boolean, OUT mode text, OUT expires_at timestamp with time zone, OUT location_id uuid) RETURNS record
     LANGUAGE plpgsql STABLE SECURITY DEFINER
     SET search_path TO ''
     AS $_$
@@ -1946,11 +2003,11 @@ begin
   if p_token is null or p_token !~ '^[0-9a-f]{64}$' then
     return;
   end if;
-  select k.id, k.team_number, k.meeting_id, k.ended_at, k.require_pin as session_pin, m.starts_at, m.started_at, m.ends_at,
-         m.closed_at, m.title, t.status, t.kiosk_require_pin
+  select k.id, k.team_number, k.meeting_id, k.ended_at, k.require_pin as session_pin, k.mode, k.expires_at,
+         k.location_id, m.starts_at, m.started_at, m.ends_at, m.closed_at, m.title, t.status, t.kiosk_require_pin
     into v
     from public.kiosk_sessions k
-    join public.meetings m on m.id = k.meeting_id
+    left join public.meetings m on m.id = k.meeting_id
     join public.teams t on t.team_number = k.team_number
    where k.token_hash = encode(extensions.digest(p_token, 'sha256'), 'hex');
   if not found then
@@ -1959,6 +2016,22 @@ begin
   kiosk_id := v.id;
   team_number := v.team_number;
   meeting_id := v.meeting_id;
+  mode := v.mode;
+  expires_at := v.expires_at;
+  location_id := v.location_id;
+  if v.mode = 'open' then
+    meeting_title := 'Open hours';
+    require_pin := true;
+    closes_at := v.expires_at;
+    state := case
+      when v.ended_at is not null                                   then 'ended'
+      when v.status <> 'active'::public.team_status                 then 'team_inactive'
+      when now() >= v.expires_at                                    then 'expired'
+      when not public.open_window_allows(v.team_number, now())      then 'closed'
+      else 'active'
+    end;
+    return;
+  end if;
   meeting_title := v.title;
   require_pin := v.kiosk_require_pin or v.session_pin;
   select w.opens_at, w.closes_at into opens_at, closes_at
@@ -1973,6 +2046,46 @@ begin
   end;
 end $_$;
 
+CREATE FUNCTION public.kiosk_mode_check() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+begin
+  if new.mode = 'meeting' and not exists (
+       select 1 from public.meetings m where m.id = new.meeting_id and m.team_number = new.team_number and m.kind = 'meeting') then
+    raise exception 'AUTON_KIOSK: a meeting kiosk needs a meeting of its team' using errcode = 'P0001';
+  end if;
+  return new;
+end $$;
+
+CREATE FUNCTION public.kiosk_renew_open(p_kiosk uuid, p_actor uuid) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+declare
+  v   record;
+  v_exp timestamptz := now() + interval '30 days';
+begin
+  if nullif(current_setting('request.jwt.claims', true), '') is not null
+     and auth.role() <> 'service_role' then
+    raise exception 'kiosk_renew_open is server-only' using errcode = '42501';
+  end if;
+  select k.id, k.team_number, k.mode, k.ended_at into v from public.kiosk_sessions k where k.id = p_kiosk for update;
+  if not found or v.mode <> 'open' or v.ended_at is not null then
+    return jsonb_build_object('ok', false, 'error', 'not_open');
+  end if;
+  if p_actor is null or not exists (
+       select 1 from public.team_members tm where tm.team_number = v.team_number and tm.user_id = p_actor
+          and tm.role in ('team_admin'::public.team_role, 'mentor'::public.team_role)) then
+    return jsonb_build_object('ok', false, 'error', 'forbidden');
+  end if;
+  update public.kiosk_sessions set expires_at = v_exp where id = p_kiosk;
+  insert into public.audit_log (actor_id, action, subject_type, subject_id, detail)
+  values (p_actor, 'kiosk_renew', 'kiosk', p_kiosk::text,
+          jsonb_build_object('team_number', v.team_number, 'kiosk_session_id', p_kiosk, 'expires_at', v_exp));
+  return jsonb_build_object('ok', true, 'expires_at', v_exp);
+end $$;
+
 CREATE FUNCTION public.kiosk_search(p_token text, p_query text) RETURNS jsonb
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO ''
@@ -1985,7 +2098,7 @@ declare
   v_start timestamptz;
 begin
   select * into k from public.kiosk_lookup(p_token);
-  if k.state <> 'active' then
+  if not (k.state = 'active' or (k.mode = 'open' and k.state = 'closed')) then
     return jsonb_build_object('ok', false, 'state', k.state);
   end if;
 
@@ -2051,12 +2164,22 @@ begin
     into v_rows
     from (
       select l.user_id, l.label,
-             exists (select 1 from public.signins si
-                      where si.meeting_id = k.meeting_id and si.user_id = l.user_id
-                        and si.clock_out_at is null) as signed_in
+             case when k.mode = 'open' then
+               exists (select 1 from public.signins si join public.meetings mm on mm.id = si.meeting_id
+                        where mm.team_number = k.team_number and mm.kind = 'open'
+                          and si.user_id = l.user_id and si.clock_out_at is null)
+             else
+               exists (select 1 from public.signins si
+                        where si.meeting_id = k.meeting_id and si.user_id = l.user_id
+                          and si.clock_out_at is null)
+             end as signed_in
         from labelled l
-       where lower(l.fn) like v_q || '%' or lower(l.ln) like v_q || '%'
-          or lower(l.fn || ' ' || l.ln) like v_q || '%'
+       where (lower(l.fn) like v_q || '%' or lower(l.ln) like v_q || '%'
+              or lower(l.fn || ' ' || l.ln) like v_q || '%')
+         and (k.state = 'active'
+              or exists (select 1 from public.signins si join public.meetings mm on mm.id = si.meeting_id
+                          where mm.team_number = k.team_number and mm.kind = 'open'
+                            and si.user_id = l.user_id and si.clock_out_at is null))
        order by l.label, l.user_id
        limit 8
     ) m;
@@ -2068,20 +2191,39 @@ CREATE FUNCTION public.kiosk_sign(p_token text, p_user uuid, p_action text, p_pi
     SET search_path TO ''
     AS $_$
 declare
-  k       record;
-  v_pin   record;
-  v_open  record;
-  v_loc   uuid;
-  v_fails integer;
-  v_first text;
+  k        record;
+  v_pin    record;
+  v_open   record;
+  v_loc    uuid;
+  v_fails  integer;
+  v_first  text;
+  v_count  integer;
+  v_start  timestamptz;
+  v_meet   uuid;
+  v_closed integer := 0;
 begin
   select * into k from public.kiosk_lookup(p_token);
-  if k.state <> 'active' then
+  if not (k.state = 'active' or (k.mode = 'open' and k.state = 'closed' and p_action = 'out')) then
     return jsonb_build_object('ok', false, 'state', k.state);
   end if;
   if p_action is null or p_action not in ('in', 'out') or p_user is null then
     return jsonb_build_object('ok', false, 'error', 'bad_request');
   end if;
+
+  update public.kiosk_sessions
+     set sign_window_start = case when sign_window_start is null
+                                    or sign_window_start <= now() - interval '1 minute'
+                                  then now() else sign_window_start end,
+         sign_count = case when sign_window_start is null
+                             or sign_window_start <= now() - interval '1 minute'
+                           then 1 else sign_count + 1 end
+   where id = k.kiosk_id
+  returning sign_count, sign_window_start into v_count, v_start;
+  if v_count > 120 then
+    return jsonb_build_object('ok', false, 'error', 'slow_down',
+      'retry_after', greatest(1, ceil(extract(epoch from (v_start + interval '1 minute' - now()))))::integer);
+  end if;
+
   if not exists (select 1 from public.team_members tm
                   where tm.team_number = k.team_number and tm.user_id = p_user
                     and tm.role = 'student'::public.team_role) then
@@ -2118,6 +2260,42 @@ begin
   select coalesce(nullif(btrim(p.first_name), ''), split_part(btrim(p.display_name), ' ', 1))
     into v_first from public.profiles p where p.id = p_user;
 
+  if k.mode = 'open' then
+    v_closed := public.close_due_open_signins(k.team_number, p_user);
+    select si.id, si.clock_in_at into v_open
+      from public.signins si join public.meetings m on m.id = si.meeting_id
+     where m.team_number = k.team_number and m.kind = 'open'
+       and si.user_id = p_user and si.clock_out_at is null
+       for update of si;
+    if p_action = 'in' then
+      if found then
+        return jsonb_build_object('ok', false, 'error', 'already_in', 'signed_in', true);
+      end if;
+      if exists (select 1 from public.signins si join public.meetings m on m.id = si.meeting_id
+                  where m.team_number = k.team_number and si.user_id = p_user and si.clock_out_at is null) then
+        return jsonb_build_object('ok', false, 'error', 'in_meeting');
+      end if;
+      v_meet := public.open_hours_meeting(k.team_number, (select s.started_by from public.kiosk_sessions s where s.id = k.kiosk_id));
+      begin
+        insert into public.signins (meeting_id, user_id, location_id, source, kiosk_session_id)
+        values (v_meet, p_user, k.location_id, 'kiosk', k.kiosk_id);
+      exception when unique_violation then
+        return jsonb_build_object('ok', false, 'error', 'already_in', 'signed_in', true);
+      end;
+      return jsonb_build_object('ok', true, 'action', 'signed_in', 'first_name', v_first);
+    end if;
+    if not found then
+      return jsonb_build_object('ok', false,
+                                'error', case when v_closed > 0 then 'auto_closed' else 'not_in' end,
+                                'signed_in', false);
+    end if;
+    update public.signins
+       set clock_out_at = now(), clock_out_source = 'kiosk', clock_out_kiosk_session_id = k.kiosk_id
+     where id = v_open.id;
+    return jsonb_build_object('ok', true, 'action', 'signed_out', 'first_name', v_first,
+                              'minutes', floor(extract(epoch from (now() - v_open.clock_in_at)) / 60));
+  end if;
+
   select si.id, si.clock_in_at into v_open
     from public.signins si
    where si.meeting_id = k.meeting_id and si.user_id = p_user and si.clock_out_at is null
@@ -2126,6 +2304,11 @@ begin
   if p_action = 'in' then
     if found then
       return jsonb_build_object('ok', false, 'error', 'already_in', 'signed_in', true);
+    end if;
+    if exists (select 1 from public.signins si join public.meetings m on m.id = si.meeting_id
+                where m.team_number = k.team_number and m.kind = 'open'
+                  and si.user_id = p_user and si.clock_out_at is null) then
+      return jsonb_build_object('ok', false, 'error', 'in_open_hours');
     end if;
     select s.location_id into v_loc from public.kiosk_sessions s where s.id = k.kiosk_id;
     begin
@@ -2202,16 +2385,62 @@ begin
                             'opens_at', v_open, 'closes_at', v_close, 'require_pin', v_pin);
 end $$;
 
+CREATE FUNCTION public.kiosk_start_open(p_team integer, p_location uuid DEFAULT NULL::uuid) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+declare
+  v_uid    uuid := auth.uid();
+  v_status public.team_status;
+  v_token  text;
+  v_id     uuid;
+  v_choice text;
+  v_exp    timestamptz := now() + interval '30 days';
+begin
+  if v_uid is null then
+    return jsonb_build_object('ok', false, 'error', 'not_signed_in');
+  end if;
+  if not public.is_team_adult(p_team) then
+    return jsonb_build_object('ok', false, 'error', 'forbidden');
+  end if;
+  select t.status into v_status from public.teams t where t.team_number = p_team;
+  if v_status is distinct from 'active'::public.team_status then
+    return jsonb_build_object('ok', false, 'error', 'team_read_only');
+  end if;
+  if not public.team_module_on_raw(p_team, 'hours') then
+    return jsonb_build_object('ok', false, 'error', 'hours_off');
+  end if;
+  if (select count(*) from public.kiosk_sessions k
+       where k.team_number = p_team and k.mode = 'open' and k.ended_at is null and k.expires_at > now()) >= 5 then
+    return jsonb_build_object('ok', false, 'error', 'too_many');
+  end if;
+  v_choice := public.location_choice(p_team, p_location);
+  if v_choice <> 'ok' then
+    return jsonb_build_object('ok', false, 'error', v_choice);
+  end if;
+  v_token := encode(extensions.gen_random_bytes(32), 'hex');
+  insert into public.kiosk_sessions (team_number, meeting_id, started_by, token_hash, require_pin, location_id, mode, expires_at)
+  values (p_team, null, v_uid, encode(extensions.digest(v_token, 'sha256'), 'hex'), true, p_location, 'open', v_exp)
+  returning id into v_id;
+  insert into public.audit_log (actor_id, action, subject_type, subject_id, detail)
+  values (v_uid, 'kiosk_start', 'kiosk', v_id::text,
+          jsonb_build_object('team_number', p_team, 'kiosk_session_id', v_id, 'mode', 'open',
+                             'location_id', p_location, 'expires_at', v_exp));
+  return jsonb_build_object('ok', true, 'token', v_token, 'kiosk_id', v_id, 'expires_at', v_exp, 'require_pin', true);
+end $$;
+
 CREATE FUNCTION public.kiosk_stop(p_kiosk uuid) RETURNS jsonb
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO ''
     AS $$
 declare
   v_team integer;
+  v_mode text;
 begin
-  select k.team_number into v_team from public.kiosk_sessions k where k.id = p_kiosk;
+  select k.team_number, k.mode into v_team, v_mode from public.kiosk_sessions k where k.id = p_kiosk;
   if v_team is null or auth.uid() is null
-     or not (public.has_team_perm(v_team, 'manage_schedule') or public.is_team_adult(v_team)) then
+     or not (public.is_team_adult(v_team)
+             or (v_mode = 'meeting' and public.has_team_perm(v_team, 'manage_schedule'))) then
     return jsonb_build_object('ok', false, 'error', 'forbidden');
   end if;
   return jsonb_build_object('ok', true, 'stopped', public.kiosk_end(p_kiosk, auth.uid(), 'stopped'));
@@ -2552,7 +2781,9 @@ CREATE TABLE public.meetings (
     rsvp_closes_at timestamp with time zone,
     auto_close_at_end boolean DEFAULT false NOT NULL,
     started_at timestamp with time zone,
+    kind text DEFAULT 'meeting'::text NOT NULL,
     CONSTRAINT meetings_auto_close_requires_end_time CHECK (((NOT auto_close_at_end) OR (ends_at IS NOT NULL))),
+    CONSTRAINT meetings_kind_check CHECK ((kind = ANY (ARRAY['meeting'::text, 'open'::text]))),
     CONSTRAINT meetings_title_len CHECK ((length(title) <= 300))
 );
 
@@ -2570,14 +2801,18 @@ CREATE FUNCTION public.meeting_sign_out_all(p_meeting uuid) RETURNS jsonb
 declare
   v_team   integer;
   v_status public.team_status;
+  v_kind   text;
   n        integer;
 begin
-  select m.team_number, t.status into v_team, v_status
+  select m.team_number, t.status, m.kind into v_team, v_status, v_kind
     from public.meetings m join public.teams t on t.team_number = m.team_number
    where m.id = p_meeting;
   if v_team is null or auth.uid() is null
      or not (public.has_team_perm(v_team, 'manage_schedule') or public.is_team_adult(v_team)) then
     return jsonb_build_object('ok', false, 'error', 'forbidden');
+  end if;
+  if v_kind = 'open' then
+    return jsonb_build_object('ok', false, 'error', 'open_hours');
   end if;
   if v_status <> 'active'::public.team_status then
     return jsonb_build_object('ok', false, 'error', 'team_read_only');
@@ -3114,6 +3349,9 @@ CREATE FUNCTION public.notify_team_on_meeting() RETURNS trigger
     SET search_path TO ''
     AS $$
 begin
+  if new.kind = 'open' then
+    return new;
+  end if;
   insert into public.notifications (user_id, kind, payload, team_number)
   select tm.user_id, 'meeting_scheduled',
          jsonb_build_object('meeting_id', new.id, 'team_number', new.team_number,
@@ -3182,6 +3420,70 @@ begin
   end if;
   return new;
 end $$;
+
+CREATE FUNCTION public.open_hours_meeting(p_team integer, p_by uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+declare
+  v_id   uuid;
+  v_from timestamptz;
+  v_to   timestamptz;
+  v_last timestamptz;
+  v_tz   text;
+begin
+  perform 1 from public.teams t where t.team_number = p_team for update;
+  select m.id into v_id from public.meetings m
+   where m.team_number = p_team and m.kind = 'open' and m.closed_at is null
+     and m.starts_at <= now() and now() < m.ends_at
+   order by m.starts_at desc limit 1;
+  if v_id is not null then
+    return v_id;
+  end if;
+  select b.starts_at, b.ends_at into v_from, v_to from public.shop_day_bounds(p_team, now()) b;
+  select max(m.ends_at) into v_last from public.meetings m where m.team_number = p_team and m.kind = 'open';
+  if v_last is not null and v_last > v_from then
+    v_from := v_last;
+  end if;
+  select tz into v_tz from public.open_kiosk_settings_of(p_team);
+  insert into public.meetings (team_number, title, starts_at, started_at, ends_at, season, kind,
+                               created_by, rsvp_enabled, auto_close_at_end)
+  values (p_team, 'Open hours', v_from, v_from, v_to,
+          extract(year from ((v_to - interval '1 second') at time zone v_tz))::integer, 'open',
+          p_by, false, false)
+  returning id into v_id;
+  return v_id;
+end $$;
+
+CREATE FUNCTION public.open_kiosk_settings_of(p_team integer, OUT cutoff_local time without time zone, OUT max_minutes integer, OUT forgot_policy text, OUT window_days smallint[], OUT window_from time without time zone, OUT window_until time without time zone, OUT tz text) RETURNS record
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+  select coalesce(s.cutoff_local, '22:00'::time), coalesce(s.max_minutes, 360), coalesce(s.forgot_policy, 'zero'),
+         s.window_days, s.window_from, s.window_until, coalesce(t.timezone, 'America/New_York')
+    from public.teams t
+    left join public.team_open_kiosk_settings s on s.team_number = t.team_number
+   where t.team_number = p_team
+$$;
+
+CREATE FUNCTION public.open_window_allows(p_team integer, p_at timestamp with time zone) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+  select case
+    when s.window_from is null then true
+    when s.window_from < s.window_until then
+      extract(dow from (p_at at time zone s.tz))::smallint = any (s.window_days)
+      and (p_at at time zone s.tz)::time >= s.window_from
+      and (p_at at time zone s.tz)::time <  s.window_until
+    else
+      (extract(dow from (p_at at time zone s.tz))::smallint = any (s.window_days)
+       and (p_at at time zone s.tz)::time >= s.window_from)
+      or (extract(dow from ((p_at at time zone s.tz) - interval '1 day'))::smallint = any (s.window_days)
+          and (p_at at time zone s.tz)::time < s.window_until)
+  end
+  from public.open_kiosk_settings_of(p_team) s
+$$;
 
 CREATE FUNCTION public.poll_vote_delete_emptied() RETURNS trigger
     LANGUAGE plpgsql
@@ -3396,6 +3698,9 @@ begin
     new.clock_out_kiosk_session_id := null;
     new.location_id := null;
     new.location_name := null;
+    new.needs_review := false;
+    new.reviewed_at := null;
+    new.reviewed_by := null;
     return new;
   end if;
   if new.meeting_id       is distinct from old.meeting_id       or
@@ -3407,8 +3712,11 @@ begin
      new.source           is distinct from old.source           or
      new.kiosk_session_id is distinct from old.kiosk_session_id or
      new.location_id      is distinct from old.location_id      or
-     new.location_name    is distinct from old.location_name    then
-    raise exception 'signin columns meeting_id, user_id, clock_in_at, auto_closed, sub_team_id, adjusted_by, source and location are immutable'
+     new.location_name    is distinct from old.location_name    or
+     new.needs_review     is distinct from old.needs_review     or
+     new.reviewed_at      is distinct from old.reviewed_at      or
+     new.reviewed_by      is distinct from old.reviewed_by      then
+    raise exception 'signin columns meeting_id, user_id, clock_in_at, auto_closed, sub_team_id, adjusted_by, source, location and review are immutable'
       using errcode = 'P0001';
   end if;
   if old.clock_out_at is not null then
@@ -3899,6 +4207,32 @@ begin
     raise exception 'AUTON_SIGNUP_AGE: confirm that you are 13 or older' using errcode = 'P0001';
   end if;
   return new;
+end $$;
+
+CREATE FUNCTION public.review_open_signin(p_signin uuid) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+declare
+  v_uid  uuid := auth.uid();
+  v_team integer;
+  v_flag boolean;
+begin
+  select m.team_number, s.needs_review into v_team, v_flag
+    from public.signins s join public.meetings m on m.id = s.meeting_id where s.id = p_signin;
+  if v_uid is null or v_team is null or not public.is_team_adult(v_team) then
+    return jsonb_build_object('ok', false, 'error', 'forbidden');
+  end if;
+  if public.team_is_read_only(v_team) then
+    return jsonb_build_object('ok', false, 'error', 'read_only');
+  end if;
+  if not v_flag then
+    return jsonb_build_object('ok', true, 'already', true);
+  end if;
+  update public.signins set needs_review = false, reviewed_at = now(), reviewed_by = v_uid where id = p_signin;
+  insert into public.audit_log (actor_id, action, subject_type, subject_id, detail)
+  values (v_uid, 'open_hours_review', 'signin', p_signin::text, jsonb_build_object('team_number', v_team));
+  return jsonb_build_object('ok', true);
 end $$;
 
 CREATE FUNCTION public.revoke_auditor_invite(p_invite uuid) RETURNS jsonb
@@ -4608,6 +4942,51 @@ begin
   return jsonb_build_object('ok', true, 'require_pin', p_on);
 end $$;
 
+CREATE FUNCTION public.set_open_kiosk_settings(p_team integer, p_cutoff time without time zone, p_max_minutes integer, p_policy text, p_window_days smallint[] DEFAULT NULL::smallint[], p_window_from time without time zone DEFAULT NULL::time without time zone, p_window_until time without time zone DEFAULT NULL::time without time zone) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+declare
+  v_uid  uuid := auth.uid();
+  v_days smallint[];
+begin
+  if v_uid is null or not public.is_team_admin(p_team) then
+    return jsonb_build_object('ok', false, 'error', 'forbidden');
+  end if;
+  if public.team_is_read_only(p_team) then
+    return jsonb_build_object('ok', false, 'error', 'read_only');
+  end if;
+  if p_cutoff is null or p_max_minutes is null or p_max_minutes not between 60 and 960
+     or p_policy is null or p_policy not in ('zero', 'count') then
+    return jsonb_build_object('ok', false, 'error', 'bad_settings');
+  end if;
+  if (p_window_from is null) <> (p_window_until is null)
+     or (p_window_from is null) <> (p_window_days is null or cardinality(p_window_days) = 0)
+     or (p_window_from is not null and p_window_from = p_window_until) then
+    return jsonb_build_object('ok', false, 'error', 'bad_window');
+  end if;
+  if p_window_days is not null and cardinality(p_window_days) > 0 then
+    if not (p_window_days <@ array[0,1,2,3,4,5,6]::smallint[]) then
+      return jsonb_build_object('ok', false, 'error', 'bad_window');
+    end if;
+    select array_agg(distinct d order by d) into v_days from unnest(p_window_days) d;
+  end if;
+  insert into public.team_open_kiosk_settings as s
+    (team_number, cutoff_local, max_minutes, forgot_policy, window_days, window_from, window_until, updated_at, updated_by)
+  values (p_team, p_cutoff, p_max_minutes, p_policy, v_days, p_window_from, p_window_until, now(), v_uid)
+  on conflict (team_number) do update set
+    cutoff_local = excluded.cutoff_local, max_minutes = excluded.max_minutes,
+    forgot_policy = excluded.forgot_policy, window_days = excluded.window_days,
+    window_from = excluded.window_from, window_until = excluded.window_until,
+    updated_at = now(), updated_by = v_uid;
+  insert into public.audit_log (actor_id, action, subject_type, subject_id, detail)
+  values (v_uid, 'open_kiosk_settings', 'team', p_team::text,
+          jsonb_build_object('team_number', p_team, 'cutoff_local', p_cutoff, 'max_minutes', p_max_minutes,
+                             'forgot_policy', p_policy, 'window_days', v_days,
+                             'window_from', p_window_from, 'window_until', p_window_until));
+  return jsonb_build_object('ok', true);
+end $$;
+
 CREATE FUNCTION public.set_part_request_project_snapshot() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public'
@@ -4710,6 +5089,37 @@ begin
   return new;
 end $$;
 
+CREATE FUNCTION public.shop_day_bounds(p_team integer, p_at timestamp with time zone, OUT starts_at timestamp with time zone, OUT ends_at timestamp with time zone) RETURNS record
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+declare
+  s       record;
+  v_local timestamp;
+  v_end   timestamp;
+begin
+  select * into s from public.open_kiosk_settings_of(p_team);
+  v_local := p_at at time zone s.tz;
+  v_end := date_trunc('day', v_local) + s.cutoff_local;
+  if v_local >= v_end then
+    v_end := v_end + interval '1 day';
+  end if;
+  starts_at := (v_end - interval '1 day') at time zone s.tz;
+  ends_at := v_end at time zone s.tz;
+end $$;
+
+CREATE FUNCTION public.signin_flag_phone_close() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+begin
+  if old.clock_out_at is null and new.clock_out_at is not null and new.clock_out_source = 'self'
+     and exists (select 1 from public.meetings m where m.id = new.meeting_id and m.kind = 'open') then
+    new.needs_review := true;
+  end if;
+  return new;
+end $$;
+
 CREATE FUNCTION public.signin_location_fill() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO ''
@@ -4734,6 +5144,41 @@ begin
     raise exception 'AUTON_LOCATIONS: that location is not on this team' using errcode = 'P0001';
   end if;
   new.location_name := v_name;
+  return new;
+end $$;
+
+CREATE FUNCTION public.signin_open_hours_exclusive() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+declare
+  v_team integer;
+  v_kind text;
+begin
+  select m.team_number, m.kind into v_team, v_kind from public.meetings m where m.id = new.meeting_id;
+  if new.user_id is null or v_team is null then
+    return new;
+  end if;
+  if exists (select 1 from public.signins s join public.meetings m on m.id = s.meeting_id
+              where s.user_id = new.user_id and s.clock_out_at is null and s.id <> new.id
+                and m.team_number = v_team and m.id <> new.meeting_id
+                and (v_kind = 'open' or m.kind = 'open')) then
+    raise exception 'AUTON_OPEN_HOURS: already signed in elsewhere on this team' using errcode = 'P0001';
+  end if;
+  return new;
+end $$;
+
+CREATE FUNCTION public.signin_review_on_fix() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+begin
+  if old.needs_review and new.needs_review
+     and (new.clock_in_at is distinct from old.clock_in_at or new.clock_out_at is distinct from old.clock_out_at) then
+    new.needs_review := false;
+    new.reviewed_at := now();
+    new.reviewed_by := coalesce(new.adjusted_by, auth.uid());
+  end if;
   return new;
 end $$;
 
@@ -6023,7 +6468,7 @@ CREATE TABLE public.join_codes (
 CREATE TABLE public.kiosk_sessions (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     team_number integer NOT NULL,
-    meeting_id uuid NOT NULL,
+    meeting_id uuid,
     started_by uuid,
     token_hash text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
@@ -6036,8 +6481,14 @@ CREATE TABLE public.kiosk_sessions (
     search_count integer DEFAULT 0 NOT NULL,
     require_pin boolean DEFAULT false NOT NULL,
     location_id uuid,
+    mode text DEFAULT 'meeting'::text NOT NULL,
+    expires_at timestamp with time zone,
+    sign_window_start timestamp with time zone,
+    sign_count integer DEFAULT 0 NOT NULL,
     CONSTRAINT kiosk_sessions_ended_pair CHECK (((ended_at IS NULL) = (ended_reason IS NULL))),
-    CONSTRAINT kiosk_sessions_ended_reason_check CHECK ((ended_reason = ANY (ARRAY['exit'::text, 'stopped'::text, 'expired'::text])))
+    CONSTRAINT kiosk_sessions_ended_reason_check CHECK ((ended_reason = ANY (ARRAY['exit'::text, 'stopped'::text, 'expired'::text]))),
+    CONSTRAINT kiosk_sessions_mode_check CHECK ((mode = ANY (ARRAY['meeting'::text, 'open'::text]))),
+    CONSTRAINT kiosk_sessions_mode_shape CHECK ((((mode = 'meeting'::text) AND (meeting_id IS NOT NULL) AND (expires_at IS NULL)) OR ((mode = 'open'::text) AND (meeting_id IS NULL) AND (expires_at IS NOT NULL))))
 );
 
 CREATE TABLE public.match_form_templates (
@@ -6560,7 +7011,10 @@ CREATE TABLE public.signins (
     clock_out_kiosk_session_id uuid,
     location_id uuid,
     location_name text,
-    CONSTRAINT signins_clock_out_source_check CHECK ((clock_out_source = ANY (ARRAY['self'::text, 'kiosk'::text, 'meeting_end'::text, 'sign_out_all'::text]))),
+    needs_review boolean DEFAULT false NOT NULL,
+    reviewed_at timestamp with time zone,
+    reviewed_by uuid,
+    CONSTRAINT signins_clock_out_source_check CHECK ((clock_out_source = ANY (ARRAY['self'::text, 'kiosk'::text, 'meeting_end'::text, 'sign_out_all'::text, 'open_cutoff'::text, 'open_max'::text]))),
     CONSTRAINT signins_kiosk_id_pair CHECK (((kiosk_session_id IS NULL) OR (source = 'kiosk'::text))),
     CONSTRAINT signins_location_name_len CHECK (((location_name IS NULL) OR (char_length(location_name) <= 60))),
     CONSTRAINT signins_out_kiosk_id_pair CHECK (((clock_out_kiosk_session_id IS NULL) OR (clock_out_source = 'kiosk'::text))),
@@ -6714,6 +7168,23 @@ CREATE TABLE public.team_modules (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_by uuid,
     CONSTRAINT team_modules_known CHECK ((off <@ public.team_feature_keys()))
+);
+
+CREATE TABLE public.team_open_kiosk_settings (
+    team_number integer NOT NULL,
+    cutoff_local time without time zone DEFAULT '22:00:00'::time without time zone NOT NULL,
+    max_minutes integer DEFAULT 360 NOT NULL,
+    forgot_policy text DEFAULT 'zero'::text NOT NULL,
+    window_days smallint[],
+    window_from time without time zone,
+    window_until time without time zone,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_by uuid,
+    CONSTRAINT open_kiosk_max_range CHECK (((max_minutes >= 60) AND (max_minutes <= 960))),
+    CONSTRAINT open_kiosk_policy CHECK ((forgot_policy = ANY (ARRAY['zero'::text, 'count'::text]))),
+    CONSTRAINT open_kiosk_window_days CHECK (((window_days IS NULL) OR (((cardinality(window_days) >= 1) AND (cardinality(window_days) <= 7)) AND (window_days <@ ARRAY[(0)::smallint, (1)::smallint, (2)::smallint, (3)::smallint, (4)::smallint, (5)::smallint, (6)::smallint])))),
+    CONSTRAINT open_kiosk_window_order CHECK (((window_from IS NULL) OR (window_from <> window_until))),
+    CONSTRAINT open_kiosk_window_pair CHECK ((((window_from IS NULL) = (window_until IS NULL)) AND ((window_from IS NULL) = (window_days IS NULL))))
 );
 
 CREATE TABLE public.team_setup_state (
@@ -7175,6 +7646,9 @@ ALTER TABLE ONLY public.team_members
 ALTER TABLE ONLY public.team_modules
     ADD CONSTRAINT team_modules_pkey PRIMARY KEY (team_number);
 
+ALTER TABLE ONLY public.team_open_kiosk_settings
+    ADD CONSTRAINT team_open_kiosk_settings_pkey PRIMARY KEY (team_number);
+
 ALTER TABLE ONLY public.team_setup_state
     ADD CONSTRAINT team_setup_state_pkey PRIMARY KEY (team_number);
 
@@ -7246,6 +7720,8 @@ CREATE INDEX invite_referrals_referrer_idx ON public.invite_referrals USING btre
 
 CREATE INDEX kiosk_sessions_open_idx ON public.kiosk_sessions USING btree (meeting_id) WHERE (ended_at IS NULL);
 
+CREATE INDEX kiosk_sessions_open_running ON public.kiosk_sessions USING btree (team_number) WHERE ((mode = 'open'::text) AND (ended_at IS NULL));
+
 CREATE INDEX match_form_versions_author ON public.match_form_versions USING btree (author_id);
 
 CREATE INDEX match_form_versions_based_on_template ON public.match_form_versions USING btree (based_on_template);
@@ -7265,6 +7741,8 @@ CREATE INDEX meeting_rsvps_team_number_idx ON public.meeting_rsvps USING btree (
 CREATE INDEX meeting_rsvps_user_id_idx ON public.meeting_rsvps USING btree (user_id);
 
 CREATE INDEX meetings_auto_close_pending_idx ON public.meetings USING btree (ends_at) WHERE (auto_close_at_end AND (closed_at IS NULL));
+
+CREATE UNIQUE INDEX meetings_open_day ON public.meetings USING btree (team_number, starts_at) WHERE (kind = 'open'::text);
 
 CREATE UNIQUE INDEX membership_history_one_open ON public.membership_history USING btree (user_id, team_number) WHERE (left_at IS NULL);
 
@@ -7353,6 +7831,8 @@ CREATE INDEX scouting_entries_scout_id ON public.scouting_entries USING btree (s
 CREATE INDEX season_archive_team_archived_idx ON public.season_archive USING btree (team_number, archived_at DESC);
 
 CREATE INDEX signins_location ON public.signins USING btree (location_id) WHERE (location_id IS NOT NULL);
+
+CREATE INDEX signins_needs_review ON public.signins USING btree (meeting_id) WHERE needs_review;
 
 CREATE UNIQUE INDEX signins_one_open_session ON public.signins USING btree (meeting_id, user_id) WHERE (clock_out_at IS NULL);
 
@@ -7804,6 +8284,8 @@ CREATE TRIGGER aa_orphan_freeze BEFORE INSERT OR DELETE OR UPDATE ON public.team
 
 CREATE TRIGGER aa_orphan_freeze BEFORE INSERT OR DELETE OR UPDATE ON public.team_modules FOR EACH ROW EXECUTE FUNCTION public.guard_orphaned_team();
 
+CREATE TRIGGER aa_orphan_freeze BEFORE INSERT OR DELETE OR UPDATE ON public.team_open_kiosk_settings FOR EACH ROW EXECUTE FUNCTION public.guard_orphaned_team();
+
 CREATE TRIGGER aa_orphan_freeze BEFORE INSERT OR DELETE OR UPDATE ON public.team_setup_state FOR EACH ROW EXECUTE FUNCTION public.guard_orphaned_team();
 
 CREATE TRIGGER aa_orphan_freeze BEFORE INSERT OR DELETE OR UPDATE ON public.team_strategic_notes FOR EACH ROW EXECUTE FUNCTION public.guard_orphaned_team();
@@ -7944,6 +8426,8 @@ CREATE TRIGGER invite_links_cap BEFORE INSERT ON public.invite_links FOR EACH RO
 
 CREATE TRIGGER kiosk_location_check BEFORE INSERT OR UPDATE OF location_id ON public.kiosk_sessions FOR EACH ROW EXECUTE FUNCTION public.kiosk_location_check();
 
+CREATE TRIGGER kiosk_mode_check BEFORE INSERT ON public.kiosk_sessions FOR EACH ROW EXECUTE FUNCTION public.kiosk_mode_check();
+
 CREATE TRIGGER match_form_versions_guard BEFORE DELETE OR UPDATE ON public.match_form_versions FOR EACH ROW EXECUTE FUNCTION public.match_form_versions_guard();
 
 CREATE TRIGGER meeting_auto_close AFTER UPDATE OF closed_at ON public.meetings FOR EACH ROW EXECUTE FUNCTION public.auto_close_signins();
@@ -8023,6 +8507,12 @@ CREATE TRIGGER scouting_entries_identity_lock BEFORE UPDATE ON public.scouting_e
 CREATE TRIGGER signin_immutability BEFORE INSERT OR UPDATE ON public.signins FOR EACH ROW EXECUTE FUNCTION public.protect_signin_columns();
 
 CREATE TRIGGER signin_location_fill BEFORE INSERT OR UPDATE OF location_id ON public.signins FOR EACH ROW EXECUTE FUNCTION public.signin_location_fill();
+
+CREATE TRIGGER signin_open_hours_exclusive BEFORE INSERT ON public.signins FOR EACH ROW EXECUTE FUNCTION public.signin_open_hours_exclusive();
+
+CREATE TRIGGER signin_review_on_fix BEFORE UPDATE OF clock_in_at, clock_out_at ON public.signins FOR EACH ROW EXECUTE FUNCTION public.signin_review_on_fix();
+
+CREATE TRIGGER signin_review_phone_close BEFORE UPDATE OF clock_out_at ON public.signins FOR EACH ROW EXECUTE FUNCTION public.signin_flag_phone_close();
 
 CREATE TRIGGER sub_team_members_added_notify AFTER INSERT ON public.sub_team_members FOR EACH ROW EXECUTE FUNCTION public.notify_added_to_sub_team();
 
@@ -8636,6 +9126,9 @@ ALTER TABLE ONLY public.signins
     ADD CONSTRAINT signins_meeting_id_fkey FOREIGN KEY (meeting_id) REFERENCES public.meetings(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.signins
+    ADD CONSTRAINT signins_reviewed_by_fkey FOREIGN KEY (reviewed_by) REFERENCES public.profiles(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.signins
     ADD CONSTRAINT signins_sub_team_id_fkey FOREIGN KEY (sub_team_id) REFERENCES public.sub_teams(id) ON DELETE SET NULL;
 
 ALTER TABLE ONLY public.signins
@@ -8727,6 +9220,12 @@ ALTER TABLE ONLY public.team_modules
 
 ALTER TABLE ONLY public.team_modules
     ADD CONSTRAINT team_modules_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.profiles(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.team_open_kiosk_settings
+    ADD CONSTRAINT team_open_kiosk_settings_team_number_fkey FOREIGN KEY (team_number) REFERENCES public.teams(team_number) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.team_open_kiosk_settings
+    ADD CONSTRAINT team_open_kiosk_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.profiles(id) ON DELETE SET NULL;
 
 ALTER TABLE ONLY public.team_setup_state
     ADD CONSTRAINT team_setup_state_dismissed_by_fkey FOREIGN KEY (dismissed_by) REFERENCES public.profiles(id) ON DELETE SET NULL;
@@ -9458,6 +9957,10 @@ CREATE POLICY meeting_codes_manager_read ON public.meeting_codes FOR SELECT TO a
    FROM public.meetings m
   WHERE ((m.id = meeting_codes.meeting_id) AND public.has_team_perm(m.team_number, 'manage_schedule'::text)))));
 
+CREATE POLICY meeting_codes_meetings_only ON public.meeting_codes AS RESTRICTIVE FOR INSERT TO authenticated WITH CHECK ((EXISTS ( SELECT 1
+   FROM public.meetings m
+  WHERE ((m.id = meeting_codes.meeting_id) AND (m.kind = 'meeting'::text)))));
+
 ALTER TABLE public.meeting_notes ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.meeting_reminders_sent ENABLE ROW LEVEL SECURITY;
@@ -9471,6 +9974,12 @@ CREATE POLICY meetings_admin_delete ON public.meetings FOR DELETE USING (public.
 CREATE POLICY meetings_admin_insert ON public.meetings FOR INSERT WITH CHECK (public.has_team_perm(team_number, 'manage_schedule'::text));
 
 CREATE POLICY meetings_admin_update ON public.meetings FOR UPDATE USING (public.has_team_perm(team_number, 'manage_schedule'::text));
+
+CREATE POLICY meetings_open_server_only_delete ON public.meetings AS RESTRICTIVE FOR DELETE TO authenticated USING ((kind = 'meeting'::text));
+
+CREATE POLICY meetings_open_server_only_insert ON public.meetings AS RESTRICTIVE FOR INSERT TO authenticated WITH CHECK ((kind = 'meeting'::text));
+
+CREATE POLICY meetings_open_server_only_update ON public.meetings AS RESTRICTIVE FOR UPDATE TO authenticated USING ((kind = 'meeting'::text)) WITH CHECK ((kind = 'meeting'::text));
 
 CREATE POLICY meetings_team ON public.meetings FOR SELECT USING (public.is_team_member(team_number));
 
@@ -9588,6 +10097,8 @@ CREATE POLICY module_gate ON public.team_files AS RESTRICTIVE TO anon, authentic
 
 CREATE POLICY module_gate ON public.team_locations AS RESTRICTIVE TO anon, authenticated USING (public.team_module_on(team_number, 'hours'::text)) WITH CHECK (public.team_module_on(team_number, 'hours'::text));
 
+CREATE POLICY module_gate ON public.team_open_kiosk_settings AS RESTRICTIVE TO anon, authenticated USING (public.team_module_on(team_number, 'hours'::text)) WITH CHECK (public.team_module_on(team_number, 'hours'::text));
+
 CREATE POLICY module_gate ON public.team_strategic_notes AS RESTRICTIVE TO anon, authenticated USING (public.team_any_on(team_number, ARRAY['scouting.scout'::text, 'scouting.pit_scout'::text, 'scouting.pit_data'::text])) WITH CHECK (public.team_any_on(team_number, ARRAY['scouting.scout'::text, 'scouting.pit_scout'::text, 'scouting.pit_data'::text]));
 
 CREATE POLICY module_gate_delete ON public.match_form_versions AS RESTRICTIVE FOR DELETE TO anon, authenticated USING (public.team_module_on(team_number, 'scouting.match_form'::text));
@@ -9625,6 +10136,8 @@ CREATE POLICY notifications_self ON public.notifications FOR SELECT USING ((user
 CREATE POLICY notifications_self_update ON public.notifications FOR UPDATE USING ((user_id = ( SELECT auth.uid() AS uid)));
 
 CREATE POLICY notifications_student_notices ON public.notifications AS RESTRICTIVE FOR SELECT TO authenticated USING (((kind = ANY (public.account_notice_kinds())) OR (NOT public.my_student_notices_hidden(team_number))));
+
+CREATE POLICY open_kiosk_settings_read ON public.team_open_kiosk_settings FOR SELECT TO authenticated USING (public.is_team_adult(team_number));
 
 ALTER TABLE public.orphan_notices ENABLE ROW LEVEL SECURITY;
 
@@ -9998,6 +10511,8 @@ ALTER TABLE public.team_modules ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY team_modules_member_read ON public.team_modules FOR SELECT TO authenticated USING (public.is_team_member(team_number));
 
+ALTER TABLE public.team_open_kiosk_settings ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.team_setup_state ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY team_setup_state_admin_read ON public.team_setup_state FOR SELECT TO authenticated USING (public.is_team_admin(team_number));
@@ -10153,6 +10668,9 @@ GRANT ALL ON FUNCTION public.clock_in_with_code(p_code text, p_location uuid) TO
 REVOKE ALL ON FUNCTION public.close_due_meetings() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.close_due_meetings() TO service_role;
 
+REVOKE ALL ON FUNCTION public.close_due_open_signins(p_team integer, p_user uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.close_due_open_signins(p_team integer, p_user uuid) TO service_role;
+
 REVOKE ALL ON FUNCTION public.content_keyword_category(t text) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.content_keyword_category(t text) TO service_role;
 
@@ -10300,8 +10818,14 @@ GRANT ALL ON FUNCTION public.kiosk_info(p_token text) TO anon;
 REVOKE ALL ON FUNCTION public.kiosk_location_check() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.kiosk_location_check() TO service_role;
 
-REVOKE ALL ON FUNCTION public.kiosk_lookup(p_token text, OUT kiosk_id uuid, OUT team_number integer, OUT meeting_id uuid, OUT state text, OUT opens_at timestamp with time zone, OUT closes_at timestamp with time zone, OUT meeting_title text, OUT require_pin boolean) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.kiosk_lookup(p_token text, OUT kiosk_id uuid, OUT team_number integer, OUT meeting_id uuid, OUT state text, OUT opens_at timestamp with time zone, OUT closes_at timestamp with time zone, OUT meeting_title text, OUT require_pin boolean) TO service_role;
+REVOKE ALL ON FUNCTION public.kiosk_lookup(p_token text, OUT kiosk_id uuid, OUT team_number integer, OUT meeting_id uuid, OUT state text, OUT opens_at timestamp with time zone, OUT closes_at timestamp with time zone, OUT meeting_title text, OUT require_pin boolean, OUT mode text, OUT expires_at timestamp with time zone, OUT location_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.kiosk_lookup(p_token text, OUT kiosk_id uuid, OUT team_number integer, OUT meeting_id uuid, OUT state text, OUT opens_at timestamp with time zone, OUT closes_at timestamp with time zone, OUT meeting_title text, OUT require_pin boolean, OUT mode text, OUT expires_at timestamp with time zone, OUT location_id uuid) TO service_role;
+
+REVOKE ALL ON FUNCTION public.kiosk_mode_check() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.kiosk_mode_check() TO service_role;
+
+REVOKE ALL ON FUNCTION public.kiosk_renew_open(p_kiosk uuid, p_actor uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.kiosk_renew_open(p_kiosk uuid, p_actor uuid) TO service_role;
 
 REVOKE ALL ON FUNCTION public.kiosk_search(p_token text, p_query text) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.kiosk_search(p_token text, p_query text) TO authenticated;
@@ -10316,6 +10840,10 @@ GRANT ALL ON FUNCTION public.kiosk_sign(p_token text, p_user uuid, p_action text
 REVOKE ALL ON FUNCTION public.kiosk_start(p_meeting uuid, p_location uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.kiosk_start(p_meeting uuid, p_location uuid) TO authenticated;
 GRANT ALL ON FUNCTION public.kiosk_start(p_meeting uuid, p_location uuid) TO service_role;
+
+REVOKE ALL ON FUNCTION public.kiosk_start_open(p_team integer, p_location uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.kiosk_start_open(p_team integer, p_location uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.kiosk_start_open(p_team integer, p_location uuid) TO service_role;
 
 REVOKE ALL ON FUNCTION public.kiosk_stop(p_kiosk uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.kiosk_stop(p_kiosk uuid) TO authenticated;
@@ -10510,6 +11038,15 @@ GRANT ALL ON FUNCTION public.on_team_member_insert() TO service_role;
 REVOKE ALL ON FUNCTION public.on_team_member_role_change() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.on_team_member_role_change() TO service_role;
 
+REVOKE ALL ON FUNCTION public.open_hours_meeting(p_team integer, p_by uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.open_hours_meeting(p_team integer, p_by uuid) TO service_role;
+
+REVOKE ALL ON FUNCTION public.open_kiosk_settings_of(p_team integer, OUT cutoff_local time without time zone, OUT max_minutes integer, OUT forgot_policy text, OUT window_days smallint[], OUT window_from time without time zone, OUT window_until time without time zone, OUT tz text) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.open_kiosk_settings_of(p_team integer, OUT cutoff_local time without time zone, OUT max_minutes integer, OUT forgot_policy text, OUT window_days smallint[], OUT window_from time without time zone, OUT window_until time without time zone, OUT tz text) TO service_role;
+
+REVOKE ALL ON FUNCTION public.open_window_allows(p_team integer, p_at timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.open_window_allows(p_team integer, p_at timestamp with time zone) TO service_role;
+
 REVOKE ALL ON FUNCTION public.poll_vote_delete_emptied() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.poll_vote_delete_emptied() TO service_role;
 
@@ -10604,6 +11141,10 @@ GRANT ALL ON FUNCTION public.remove_auditor(p_team integer, p_user uuid) TO serv
 REVOKE ALL ON FUNCTION public.require_age_attestation() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.require_age_attestation() TO service_role;
 
+REVOKE ALL ON FUNCTION public.review_open_signin(p_signin uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.review_open_signin(p_signin uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.review_open_signin(p_signin uuid) TO service_role;
+
 REVOKE ALL ON FUNCTION public.revoke_auditor_invite(p_invite uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.revoke_auditor_invite(p_invite uuid) TO authenticated;
 GRANT ALL ON FUNCTION public.revoke_auditor_invite(p_invite uuid) TO service_role;
@@ -10681,6 +11222,10 @@ REVOKE ALL ON FUNCTION public.set_kiosk_require_pin(p_team integer, p_on boolean
 GRANT ALL ON FUNCTION public.set_kiosk_require_pin(p_team integer, p_on boolean) TO authenticated;
 GRANT ALL ON FUNCTION public.set_kiosk_require_pin(p_team integer, p_on boolean) TO service_role;
 
+REVOKE ALL ON FUNCTION public.set_open_kiosk_settings(p_team integer, p_cutoff time without time zone, p_max_minutes integer, p_policy text, p_window_days smallint[], p_window_from time without time zone, p_window_until time without time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.set_open_kiosk_settings(p_team integer, p_cutoff time without time zone, p_max_minutes integer, p_policy text, p_window_days smallint[], p_window_from time without time zone, p_window_until time without time zone) TO authenticated;
+GRANT ALL ON FUNCTION public.set_open_kiosk_settings(p_team integer, p_cutoff time without time zone, p_max_minutes integer, p_policy text, p_window_days smallint[], p_window_from time without time zone, p_window_until time without time zone) TO service_role;
+
 REVOKE ALL ON FUNCTION public.set_part_request_project_snapshot() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.set_part_request_project_snapshot() TO service_role;
 
@@ -10699,8 +11244,20 @@ GRANT ALL ON FUNCTION public.set_team_module(p_team integer, p_module text, p_on
 REVOKE ALL ON FUNCTION public.set_updated_at() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.set_updated_at() TO service_role;
 
+REVOKE ALL ON FUNCTION public.shop_day_bounds(p_team integer, p_at timestamp with time zone, OUT starts_at timestamp with time zone, OUT ends_at timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.shop_day_bounds(p_team integer, p_at timestamp with time zone, OUT starts_at timestamp with time zone, OUT ends_at timestamp with time zone) TO service_role;
+
+REVOKE ALL ON FUNCTION public.signin_flag_phone_close() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.signin_flag_phone_close() TO service_role;
+
 REVOKE ALL ON FUNCTION public.signin_location_fill() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.signin_location_fill() TO service_role;
+
+REVOKE ALL ON FUNCTION public.signin_open_hours_exclusive() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.signin_open_hours_exclusive() TO service_role;
+
+REVOKE ALL ON FUNCTION public.signin_review_on_fix() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.signin_review_on_fix() TO service_role;
 
 REVOKE ALL ON FUNCTION public.student_notices_on_raw(p_team integer, p_user uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.student_notices_on_raw(p_team integer, p_user uuid) TO service_role;
@@ -11245,6 +11802,12 @@ GRANT SELECT(ended_reason) ON TABLE public.kiosk_sessions TO authenticated;
 
 
 
+
+GRANT SELECT(location_id) ON TABLE public.kiosk_sessions TO authenticated;
+
+GRANT SELECT(mode) ON TABLE public.kiosk_sessions TO authenticated;
+
+GRANT SELECT(expires_at) ON TABLE public.kiosk_sessions TO authenticated;
 
 GRANT ALL ON TABLE public.match_form_templates TO service_role;
 GRANT SELECT ON TABLE public.match_form_templates TO authenticated;
@@ -11862,6 +12425,9 @@ GRANT ALL ON TABLE public.team_members TO service_role;
 
 GRANT ALL ON TABLE public.team_modules TO service_role;
 GRANT SELECT ON TABLE public.team_modules TO authenticated;
+
+GRANT ALL ON TABLE public.team_open_kiosk_settings TO service_role;
+GRANT SELECT ON TABLE public.team_open_kiosk_settings TO authenticated;
 
 GRANT ALL ON TABLE public.team_setup_state TO service_role;
 GRANT SELECT ON TABLE public.team_setup_state TO authenticated;

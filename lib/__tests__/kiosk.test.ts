@@ -27,7 +27,7 @@ jest.mock('../supabase', () => ({
 
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { kv } from '../kv'
-import { clearKioskToken, exitKiosk, kioskSearch, loadKioskToken, startKiosk } from '../kiosk'
+import { clearKioskToken, exitKiosk, kioskSearch, loadKioskToken, startKiosk, startOpenKiosk } from '../kiosk'
 
 const TOKEN = 'a'.repeat(64)
 
@@ -86,13 +86,50 @@ describe('loadKioskToken', () => {
   })
 })
 
+describe('startOpenKiosk (migration 205)', () => {
+  it('starts an open kiosk for the team at a location and signs this device out', async () => {
+    mockRpc.mockResolvedValueOnce({ data: { ok: true, token: TOKEN, kiosk_id: 'k1' }, error: null })
+    await expect(startOpenKiosk(900040, 'loc1')).resolves.toEqual({ ok: true })
+    expect(mockRpc).toHaveBeenCalledWith('kiosk_start_open', { p_team: 900040, p_location: 'loc1' })
+    expect(await loadKioskToken()).toBe(TOKEN)
+    expect(mockStored).toBeNull()
+  })
+
+  it.each([
+    ['forbidden', 'team admin and mentors'],
+    ['too_many', '5 open kiosks'],
+    ['hours_off', 'Hours is turned off'],
+  ])('%s is explained', async (code, text) => {
+    mockRpc.mockResolvedValueOnce({ data: { ok: false, error: code }, error: null })
+    const r = await startOpenKiosk(900040, null)
+    expect(r.ok).toBe(false)
+    expect((r as { error: string }).error).toContain(text)
+    expect(await loadKioskToken()).toBeNull()
+  })
+})
+
 describe('exitKiosk', () => {
   beforeEach(async () => { await AsyncStorage.setItem('auton:kiosk', TOKEN) })
+
+  it('an open kiosk: an adult\'s email goes with it; renewing keeps the kiosk', async () => {
+    mockInvoke.mockResolvedValueOnce({ data: { renewed: true, expires_at: '2027-01-15T00:00:00Z' }, error: null })
+    await expect(exitKiosk(TOKEN, 'pw', 'cap', { email: 'a@b.c', action: 'renew' }))
+      .resolves.toEqual({ ok: true, renewedUntil: '2027-01-15T00:00:00Z' })
+    expect(mockInvoke).toHaveBeenCalledWith('kiosk-exit', { body: { token: TOKEN, password: 'pw', captcha_token: 'cap', email: 'a@b.c', action: 'renew' } })
+    expect(mockSetSession).not.toHaveBeenCalled()
+    expect(await loadKioskToken()).toBe(TOKEN)
+  })
+
+  it('an open kiosk: a wrong adult password says so', async () => {
+    mockInvoke.mockResolvedValueOnce({ data: { error: 'wrong_password' }, error: null })
+    const r = await exitKiosk(TOKEN, 'pw', 'cap', { email: 'a@b.c' })
+    expect((r as { error: string }).error).toContain('an adult on this team')
+  })
 
   it('signs the starter back in and forgets the kiosk', async () => {
     mockInvoke.mockResolvedValueOnce({ data: { ended: true, session: { access_token: 'at', refresh_token: 'rt' } }, error: null })
     await expect(exitKiosk(TOKEN, 'pw', 'cap')).resolves.toEqual({ ok: true })
-    expect(mockInvoke).toHaveBeenCalledWith('kiosk-exit', { body: { token: TOKEN, password: 'pw', captcha_token: 'cap' } })
+    expect(mockInvoke).toHaveBeenCalledWith('kiosk-exit', { body: { token: TOKEN, password: 'pw', captcha_token: 'cap', email: undefined, action: 'exit' } })
     expect(mockSetSession).toHaveBeenCalledWith({ access_token: 'at', refresh_token: 'rt' })
     expect(await loadKioskToken()).toBeNull()
   })

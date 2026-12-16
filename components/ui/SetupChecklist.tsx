@@ -77,7 +77,7 @@ export function useSetupChecklist(team: number | null, userId: string | null, is
       supabase.from('team_members').select('role, is_backup_admin').eq('team_number', team),
       supabase.from('safety_contacts').select('user_id', { count: 'exact', head: true }).eq('team_number', team),
       supabase.from('safety_outside_contacts').select('id', { count: 'exact', head: true }).eq('team_number', team),
-      supabase.from('meetings').select('id', { count: 'exact', head: true }).eq('team_number', team),
+      supabase.from('meetings').select('id', { count: 'exact', head: true }).eq('team_number', team).eq('kind', 'meeting'),
       supabase.from('team_setup_state').select('checklist_dismissed_at').eq('team_number', team).maybeSingle(),
     ])
     // A failed read of the dismissal never hides the card by guessing.

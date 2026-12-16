@@ -28,6 +28,7 @@ import {
 import { DashCell, DashGrid, DataTable, PageContainer, Panel, SectionLabel, TABLE_NUM, TeamTabNav } from '../../../components/ui'
 import type { DataColumn } from '../../../components/ui'
 import { groupByLocation, NO_LOCATION } from '../../../lib/locations'
+import { OpenKioskPanel } from '../../../components/hours/OpenKioskPanel'
 import { useCachedCount } from '../../../lib/skeletonCache'
 import { kv } from '../../../lib/kv'
 import { cv } from '../../../lib/cv'
@@ -332,6 +333,9 @@ function MentorView({
         </View>
       )}
 
+      {/* Open kiosk: start one, running kiosks, sessions to review (migration 205) */}
+      {!!teamNumber && <OpenKioskPanel teamNumber={teamNumber} />}
+
       {/* Leaderboard */}
       <View>
         <SectionLabel>{`${season} Leaderboard`}</SectionLabel>
@@ -418,6 +422,7 @@ function MemberView({
           duration: s.clock_out_at ? computeHours(s.clock_in_at, s.clock_out_at) : null,
           isOpen: !s.clock_out_at,
           autoClosed: !!s.clock_out_at && s.auto_closed,
+          needsReview: !!s.needs_review,
           locationName: s.location_name ?? null,
         }
       })
@@ -472,7 +477,7 @@ function MemberView({
   const downloadCsv = () => {
     if (!IS_WEB || typeof document === 'undefined') return
     const rows = [
-      'meeting_title,date,season,location,clock_in,clock_out,hours,time,auto_signed_out',
+      'meeting_title,date,season,location,clock_in,clock_out,hours,time,auto_signed_out,needs_review',
       ...signins
         .filter(s => s.clock_out_at && (s.meetings as { season?: number } | null)?.season === season)
         .map(s => {
@@ -485,7 +490,7 @@ function MemberView({
           const time  = h === null ? '' : formatHours(h)
           // auto_signed_out: End Meeting, the end-time close or Sign Out Everyone
           // closed it, not the student (signins.auto_closed).
-          return `${csvCell(title)},${date},${season},${csvCell(s.location_name ?? '')},${cIn},${cOut},${hrs},${time},${s.auto_closed ? 'yes' : 'no'}`
+          return `${csvCell(title)},${date},${season},${csvCell(s.location_name ?? '')},${cIn},${cOut},${hrs},${time},${s.auto_closed ? 'yes' : 'no'},${s.needs_review ? 'yes' : 'no'}`
         }),
     ]
     saveTextFile(`my-hours-team${teamNumber ?? 'x'}-${season}.csv`, rows.join('\n') + '\n')
@@ -642,6 +647,9 @@ function TimelineStatus({ item }: { item: TimelineItem }) {
         </View>
       )
     }
+    if (item.needsReview) {
+      return <Text accessibilityLabel="Signed out automatically, waiting for an adult to review" style={{ fontFamily: MONO_LABEL, fontSize: 11, fontWeight: '600', letterSpacing: 0.5, color: cv('var(--warn)', theme.colors.warn) as any }}>NEEDS REVIEW</Text>
+    }
     return item.autoClosed
       ? <Text accessibilityLabel="Signed out automatically" style={{ fontFamily: MONO_LABEL, fontSize: 11, fontWeight: '600', letterSpacing: 0.5, color: cv('var(--warn)', theme.colors.warn) as any }}>AUTO SIGN-OUT</Text>
       : <Text style={CELL_MONO}>—</Text>
@@ -787,7 +795,14 @@ function TimelineRow({
             <Text style={{ fontFamily: MONO_LABEL, fontSize: 11, color: cv('var(--muted)', MUTED) as any, textAlign: 'right' as const }}>
               {item.duration !== null ? formatHours(item.duration) : ''}
             </Text>
-            {item.autoClosed && (
+            {item.needsReview ? (
+              <Text
+                accessibilityLabel="Signed out automatically, waiting for an adult to review"
+                style={{ fontFamily: MONO_LABEL, fontSize: 10, fontWeight: '600', letterSpacing: 0.5, color: cv('var(--warn)', theme.colors.warn) as any }}
+              >
+                NEEDS REVIEW
+              </Text>
+            ) : item.autoClosed && (
               <Text
                 accessibilityLabel="Signed out automatically"
                 style={{ fontFamily: MONO_LABEL, fontSize: 10, fontWeight: '600', letterSpacing: 0.5, color: cv('var(--warn)', theme.colors.warn) as any }}

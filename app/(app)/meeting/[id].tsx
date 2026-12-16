@@ -312,14 +312,18 @@ export default function MeetingDetail() {
   //   canWriteBuildLog  the build log form's own gate (manage_projects_scouting)
   const meetingAccess = accessOf(currentMembership)
   const isAdultMember = meetingAccess.isAdult
-  const canManage = meetingAccess.manageSchedule
+  // An open-hours record (migration 205) is only the attendance of an open-kiosk
+  // day: no code, no start/end, no kiosk of its own, no notes or build log; it
+  // closes by itself. The database refuses those changes anyway.
+  const isOpenHours = meeting?.kind === 'open'
+  const canManage = meetingAccess.manageSchedule && !isOpenHours
   // Meeting notes (migration 167): adults, and a student lead holding Schedule.
-  const canNotes = isAdultMember || meetingAccess.manageSchedule
-  const canWriteBuildLog = meetingAccess.manageProjectsScouting
+  const canNotes = (isAdultMember || meetingAccess.manageSchedule) && !isOpenHours
+  const canWriteBuildLog = meetingAccess.manageProjectsScouting && !isOpenHours
   // Kiosk (migration 160): starting one needs manage_schedule (the team admin
   // holds it); stopping one or signing everyone out is also open to any adult.
-  const canStartKiosk = meetingAccess.manageSchedule
-  const canSignOutAll = meetingAccess.manageSchedule || isAdultMember
+  const canStartKiosk = meetingAccess.manageSchedule && !isOpenHours
+  const canSignOutAll = (meetingAccess.manageSchedule || isAdultMember) && !isOpenHours
 
   const load = useCallback(async () => {
     if (!id) return
