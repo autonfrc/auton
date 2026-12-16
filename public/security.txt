@@ -1,0 +1,6 @@
+Contact: mailto:support@autonfrc.com
+Expires: 2027-12-01T00:00:00.000Z
+Preferred-Languages: en
+Canonical: https://autonfrc.com/.well-known/security.txt
+Canonical: https://app.autonfrc.com/.well-known/security.txt
+Policy: https://autonfrc.com/security

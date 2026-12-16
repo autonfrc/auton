@@ -1,0 +1,65 @@
+{
+  "expo": {
+    "name": "Auton",
+    "slug": "auton",
+    "scheme": "auton",
+    "version": "0.1.0",
+    "orientation": "default",
+    "userInterfaceStyle": "dark",
+    "web": {
+      "bundler": "metro",
+      "output": "static"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-font",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/brand/auton-mark-tab-1024.png",
+          "imageWidth": 120,
+          "resizeMode": "contain",
+          "backgroundColor": "#0C0D0F"
+        }
+      ],
+      "expo-secure-store",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "AUTON uses the camera only to scan scouting QR codes from a teammate’s phone.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": true
+    },
+    "icon": "./assets/brand/auton-mark-1024.png",
+    "backgroundColor": "#0C0D0F",
+    "ios": {
+      "bundleIdentifier": "com.autonfrc.app",
+      "supportsTablet": true,
+      "config": {
+        "usesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "com.autonfrc.app",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/brand/auton-mark-maskable-1024.png",
+        "backgroundColor": "#16191C"
+      },
+      "edgeToEdgeEnabled": true,
+      "allowBackup": false,
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE"
+      ]
+    },
+    "extra": {
+      "router": {}
+    }
+  }
+}

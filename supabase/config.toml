@@ -1,0 +1,112 @@
+# https://supabase.com/docs/guides/cli/config
+project_id = "auton"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[auth]
+enabled = true
+site_url = "http://localhost:8081"
+additional_redirect_urls = ["https://localhost:8081"]
+jwt_expiry = 3600
+enable_refresh_token_rotation = true
+enable_signup = true
+minimum_password_length = 8
+
+[auth.email]
+enable_signup = true
+double_confirm_changes = true
+enable_confirmations = true
+
+[db]
+port = 54322
+shadow_port = 54320
+major_version = 17
+
+[studio]
+enabled = true
+port = 54323
+
+[local_smtp]
+enabled = true
+port = 54324
+smtp_port = 54325
+pop3_port = 54326
+
+[storage]
+enabled = true
+file_size_limit = "50MiB"
+
+[analytics]
+enabled = false
+
+# Edge Functions that must be deployed with the gateway JWT check OFF. Recording it here means
+# a plain `supabase functions deploy` (for example when rebuilding the project from a backup)
+# reproduces it; without these entries every function is deployed with the check ON, and the
+# public functions then reject the logged-out visitors they exist for.
+# The first twelve are admin functions that check SYNC_ADMIN_KEY themselves; the rest are
+# public and gated by a token (kiosk-exit: the kiosk token plus the starter's password). See "Edge Function auth model" in CLAUDE.md. Every other
+# function uses the default (verify_jwt = true). Keep this list in step with that table.
+[functions.account-lifecycle]
+verify_jwt = false
+
+[functions.check-overdue-tasks]
+verify_jwt = false
+
+[functions.contract-lifecycle]
+verify_jwt = false
+
+[functions.close-ended-meetings]
+verify_jwt = false
+
+[functions.purge-old-data]
+verify_jwt = false
+
+[functions.safety-alerts]
+verify_jwt = false
+
+[functions.send-meeting-reminders]
+verify_jwt = false
+
+[functions.tba-sync-teams]
+verify_jwt = false
+
+[functions.team-overview-batch]
+verify_jwt = false
+
+[functions.weekly-checkin]
+verify_jwt = false
+
+[functions.stats-refresh]
+verify_jwt = false
+
+[functions.security-summary]
+verify_jwt = false
+
+[functions.parent-unsubscribe]
+verify_jwt = false
+
+[functions.checkin-unsubscribe]
+verify_jwt = false
+
+[functions.process-claim]
+verify_jwt = false
+
+[functions.kiosk-exit]
+verify_jwt = false
+
+[functions.signup-email]
+verify_jwt = false
+
+[functions.resend-webhook]
+verify_jwt = false
+
+[functions.client-errors]
+verify_jwt = false
+
+[functions.check-text]
+verify_jwt = false

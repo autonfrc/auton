@@ -1,0 +1,181 @@
+{
+  "installCommand": "npm ci",
+  "cleanUrls": true,
+  "redirects": [
+    {
+      "source": "/legal/privacy",
+      "destination": "https://autonfrc.com/privacy",
+      "statusCode": 301
+    },
+    {
+      "source": "/legal/tos",
+      "destination": "https://autonfrc.com/terms",
+      "statusCode": 301
+    },
+    {
+      "source": "/legal/safety",
+      "destination": "https://autonfrc.com/safety",
+      "statusCode": 301
+    },
+    {
+      "source": "/legal/guidelines",
+      "destination": "https://autonfrc.com/guidelines",
+      "statusCode": 301
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/.well-known/security.txt",
+      "destination": "/security.txt"
+    },
+    {
+      "source": "/board/:postId",
+      "destination": "/board/[postId]"
+    },
+    {
+      "source": "/project/:id",
+      "destination": "/project/[id]"
+    },
+    {
+      "source": "/project/:id/:path*",
+      "destination": "/project/[id]"
+    },
+    {
+      "source": "/sub-team/:id",
+      "destination": "/sub-team/[id]"
+    },
+    {
+      "source": "/sub-team/:id/:path*",
+      "destination": "/sub-team/[id]"
+    },
+    {
+      "source": "/channel/:id",
+      "destination": "/channel/[channelId]"
+    },
+    {
+      "source": "/meeting/:id",
+      "destination": "/meeting/[id]"
+    },
+    {
+      "source": "/build-log/:id",
+      "destination": "/build-log/[id]"
+    },
+    {
+      "source": "/invite/:token",
+      "destination": "/invite/[token]"
+    },
+    {
+      "source": "/admin/claim/:id/approve",
+      "destination": "/admin/claim/[id]/approve"
+    },
+    {
+      "source": "/admin/claim/:id/decline",
+      "destination": "/admin/claim/[id]/decline"
+    },
+    {
+      "source": "/unsubscribe/:token",
+      "destination": "/unsubscribe/[token]"
+    },
+    {
+      "source": "/checkin-off/:token",
+      "destination": "/checkin-off/[token]"
+    },
+    {
+      "source": "/profile/:teamNum",
+      "destination": "/profile/[teamNum]"
+    },
+    {
+      "source": "/scout/:matchId",
+      "destination": "/scout/[matchKey]"
+    },
+    {
+      "source": "/ideas/:cardId",
+      "destination": "/ideas/[cardId]"
+    },
+    {
+      "source": "/settings/:section",
+      "destination": "/settings/[section]"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/_expo/static/:path*",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/assets/:path*",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://challenges.cloudflare.com; script-src 'self' 'sha256-67fhrP0+BkBqmgGGXTtgiVO/9EQs3QruYNU/7fnRkI8=' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.supabase.co; frame-src https://challenges.cloudflare.com; frame-ancestors 'none'; form-action 'self'; base-uri 'self'; object-src 'none';"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=63072000; includeSubDomains"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(self), microphone=(), geolocation=()"
+        },
+        {
+          "key": "Cross-Origin-Opener-Policy",
+          "value": "same-origin-allow-popups"
+        },
+        {
+          "key": "Cross-Origin-Embedder-Policy",
+          "value": "unsafe-none"
+        },
+        {
+          "key": "Cross-Origin-Resource-Policy",
+          "value": "same-origin"
+        },
+        {
+          "key": "X-DNS-Prefetch-Control",
+          "value": "off"
+        },
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        },
+        {
+          "key": "X-Permitted-Cross-Domain-Policies",
+          "value": "none"
+        },
+        {
+          "key": "Access-Control-Allow-Origin",
+          "value": "https://app.autonfrc.com"
+        }
+      ]
+    }
+  ]
+}

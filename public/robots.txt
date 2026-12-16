@@ -1,0 +1,4 @@
+# The app is private. Crawling is allowed so search engines can see that every
+# page answers noindex (X-Robots-Tag header and robots meta) and drop it.
+User-agent: *
+Allow: /

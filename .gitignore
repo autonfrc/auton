@@ -1,0 +1,87 @@
+# --- SECRETS (never commit) ---
+.env
+.env.local
+.env.test
+.env.*.local
+# Server-only secrets, kept OUT of .env on purpose: Expo loads .env and logs every
+# variable to .expo/dev/logs. .env.server.example (names only) stays tracked.
+.env.server
+
+# --- Node ---
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# --- Expo ---
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# --- TypeScript ---
+*.tsbuildinfo
+
+# --- Native builds ---
+ios/
+android/
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.orig.*
+
+# --- OS ---
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Supabase local dev ---
+supabase/.branches/
+supabase/.temp/
+
+# --- Session / verification scripts ---
+pw_screenshot.mjs
+snap2.js
+snap3.mjs
+
+# --- Design exploration artifacts ---
+auton-dashboard-design/
+auton-dashboard-design.zip
+
+# --- Claude Code worktrees ---
+.claude/worktrees/
+
+# Selenium suite artifacts
+__pycache__/
+*.pyc
+tests/selenium/report.html
+tests/selenium/assets/
+
+# --- Database dumps (never commit) ---
+# scripts/backup-db.ps1 writes outside the repo and refuses a path inside it;
+# these patterns are the second guard. Dumps hold every user's email and messages.
+auton-backups/
+auton-*-schema.sql
+auton-*-data.sql
+auton-*-extras.sql
+*dump*.sql
+*backup*.sql
+*.dump
+*.pgdump
+*.sql.gz
+# Migrations are always tracked, whatever they are called.
+!supabase/migrations/*.sql
+auton-*-storage/
+
+# Design comparison screenshots (local only)
+design-shots/
+
+# Read-only DB credential (scripts/readonly-role.mjs). Never commit.
+.env.readonly
+scripts/bench/*.json
+
+# Test Supabase project (yourtestprojectref): keys and fixture logins. Never commit.
+.env.testproject
