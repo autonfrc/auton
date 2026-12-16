@@ -181,7 +181,7 @@ function WebSheet({ dismiss, header, foot, sheetStyle, children }: {
     style: {
       position: 'absolute', left: 0, right: 0, top: vv ? vv.top : 0, height: vv ? vv.height : '100%',
       display: 'flex', alignItems: 'center', justifyContent: 'center', boxSizing: 'border-box',
-      padding: 'max(24px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left))',
+      padding: 'max(24px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(24px, var(--sab, env(safe-area-inset-bottom))) max(16px, env(safe-area-inset-left))',
     },
   },
     React.createElement('div', { 'data-scrim': '1', 'aria-hidden': true, onPointerDown: onScrimDown, onClick: onScrimClick, style: { position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.6)', touchAction: 'none' } }),

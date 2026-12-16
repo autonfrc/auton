@@ -1,4 +1,5 @@
 import { useEffect, type ReactElement } from 'react'
+import { watchKeyboard } from '../lib/safeArea'
 import { installErrorReporting } from '../lib/errorReporting'
 import { webFontFaceCss } from '../lib/webFonts'
 import { rootFontMap } from '../lib/fontMap'
@@ -7,7 +8,7 @@ import Head from 'expo-router/head'
 import { useFonts } from 'expo-font'
 import * as SplashScreen from 'expo-splash-screen'
 import { NativeSafeArea } from '../components/ui/NativeSafeArea'
-import { Platform, StyleSheet, Text, TextInput } from 'react-native'
+import { Platform, Pressable, StyleSheet, Text, TextInput } from 'react-native'
 import { AuthProvider } from '../lib/AuthContext'
 import { ContentGuardHost } from '../components/ui/ContentGuardHost'
 import { AppUpdateNotice } from '../components/ui/AppUpdateNotice'
@@ -82,6 +83,20 @@ if (Platform.OS !== 'web' && !PatchableInput.__autonColorPatched && typeof Patch
   const originalInputRender = PatchableInput.render
   PatchableInput.render = (props, ref) => originalInputRender({ maxFontSizeMultiplier: NATIVE_MAX_FONT_SCALE, ...(props as object) }, ref)
   PatchableInput.__autonColorPatched = true
+}
+
+// Instant press feedback on the web (owner's iPhone report, 2026-12-15):
+// react-native-web holds every Pressable's pressed state back 50 ms after the
+// touch starts (its default delayPressIn), so a ({ pressed }) style showed
+// late on a phone. A caller's own delayPressIn still wins. Pressable is
+// memo(forwardRef(render)); the render inside is patched once.
+type PatchablePressable = { type?: { render?: (props: unknown, ref: unknown) => ReactElement; __autonPressPatched?: boolean } }
+const PressInner = (Pressable as unknown as PatchablePressable).type
+if (Platform.OS === 'web' && PressInner && typeof PressInner.render === 'function' && !PressInner.__autonPressPatched) {
+  const originalPressRender = PressInner.render
+  PressInner.render = (props, ref) => originalPressRender(
+    (props as { delayPressIn?: number }).delayPressIn == null ? { ...(props as object), delayPressIn: 0 } : props, ref)
+  PressInner.__autonPressPatched = true
 }
 
 // A kiosk device (lib/kiosk.ts) stays on /kiosk until the starter's password
@@ -205,6 +220,8 @@ export default function RootLayout() {
   useEffect(() => { installErrorReporting() }, [])
   // Offline scouting (lib/offline/registerServiceWorker.ts): app host only, after load.
   useEffect(() => { registerServiceWorker() }, [])
+  // Bottom safe-area inset only while the keyboard is closed (lib/safeArea.ts).
+  useEffect(() => (IS_WEB ? watchKeyboard() : undefined), [])
   // A font that fails to load must not leave the app on its splash screen.
   if (!fontsReady) return null
   return (

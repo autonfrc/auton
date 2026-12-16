@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase } from './supabase'
+import { usePageState } from './pageState'
+import { readLocalScope, useIsoLayoutEffect } from './localScope'
+import { readDCSync } from './dataCache'
 import type { ChannelType } from './useChannels'
 
 export type ChannelPermission = 'read_only' | 'messaging' | 'channel_lead'
@@ -41,7 +44,26 @@ export function useChannelMembers(
   const [members, setMembers]       = useState<ChannelMember[]>([])
   const [nonMembers, setNonMembers] = useState<TeamRosterEntry[]>([])
   const [myPermission, setMyPermission] = useState<ChannelPermission | null>(null)
-  const [channelType, setChannelType]   = useState<ChannelType | null>(null)
+  // A channel's type decides which view the channel screen shows (the
+  // announcements list or the message stream). It is remembered per channel
+  // (page memory) and, on the first visit, taken from Chat's cached channel
+  // list before the first paint, so Announcements opens on its remembered
+  // list at once instead of the chat skeleton (owner's iPhone report,
+  // 2026-12-15). The live query below still confirms it; the data itself
+  // always comes from the RLS-protected queries.
+  const [typeMap, setTypeMap] = usePageState<Record<string, ChannelType>>('chat:channelTypes', {})
+  const channelType: ChannelType | null = channelId ? typeMap[channelId] ?? null : null
+  const setChannelType = useCallback((id: string, t: ChannelType) => {
+    setTypeMap((m) => (m[id] === t ? m : { ...m, [id]: t }))
+  }, [setTypeMap])
+  useIsoLayoutEffect(() => {
+    if (!channelId || typeMap[channelId]) return
+    const sc = readLocalScope()
+    if (!sc) return
+    const hit = readDCSync<{ id: string; channel_type: ChannelType }[]>(sc.userId, sc.teamNumber, 'channels')?.find((c) => c.id === channelId)
+    if (hit?.channel_type) setChannelType(channelId, hit.channel_type)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [channelId])
   const [loading, setLoading]       = useState(false)
   const [error, setError]           = useState<string | null>(null)
 
@@ -77,7 +99,7 @@ export function useChannelMembers(
     if (!fresh()) return
     const teamNumber: number = channelRow.team_number
     const cType = channelRow.channel_type as ChannelType
-    setChannelType(cType)
+    setChannelType(channelId, cType)
 
     // Step 1: explicit members — only for team/standard channels.
     // #mentors and #leads channels have no channel_members rows (pure role-based).

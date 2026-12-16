@@ -26,6 +26,7 @@ import { ModalSheet, ModalBody, ModalError } from '../components/ui/ModalSheet'
 import { ModalBtn } from '../components/ui/ModalBtn'
 import { Captcha, CaptchaNotice, CAPTCHA_ENABLED, CAPTCHA_FAILED_MESSAGE, awaitCaptcha, type CaptchaHandle } from '../components/ui/Captcha'
 import { cv } from '../lib/cv'
+import { formatDurationMinutes } from '../supabase/functions/_shared/duration'
 
 const IS_WEB = Platform.OS === 'web'
 
@@ -59,9 +60,7 @@ const ENDED_TEXT: Record<Exclude<KioskState, 'active' | 'not_yet'>, { title: str
 
 function fmtMinutes(min: number | undefined): string {
   if (min === undefined || min < 1) return ''
-  const h = Math.floor(min / 60)
-  const m = min % 60
-  return h > 0 ? `${h}h ${m}m` : `${m}m`
+  return formatDurationMinutes(min)
 }
 
 function Chip({ label, onPress, testID }: { label: string; onPress: () => void; testID?: string }) {
@@ -112,7 +111,7 @@ export default function Kiosk() {
   const [exitError, setExitError] = useState('')
 
   const searchSeq = useRef(0)
-  const searchRef = useRef<RNTextInput>(null)
+  const searchRef = useRef<React.ComponentRef<typeof RNTextInput>>(null)
 
   // ── Token and window ─────────────────────────────────────────────────────
   useEffect(() => { loadKioskToken().then(setToken) }, [])

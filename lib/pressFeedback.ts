@@ -3,7 +3,8 @@
 //
 // - Hover (mouse): a small brightness lift, so a chip's border and label
 //   brighten (.pf-hover).
-// - Press (mouse, touch, pen): the control scales to 0.97 (.pf-press).
+// - Press (mouse, touch, pen): the control dims at once (.pf-press); never a
+//   transform, border or size change (owner's iPhone report, 2026-12-15).
 // - Keyboard focus: the crisp white outline from F1 (app/+html.tsx).
 //
 // The app has a few hundred hand-built Pressables, so this is one delegated

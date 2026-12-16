@@ -192,8 +192,7 @@ function HeaderAction({ label, onPress, disabled, lead, icon }: {
         borderWidth: 1.5, borderRadius: theme.radius.control,
         borderColor: (hov ? cv('var(--fg)', FG) : cv('var(--border-str)', BORDER_STR)) as any,
         backgroundColor: cv('var(--panel-raised)', '#1E2123') as any,
-        opacity: disabled ? 0.6 : 1,
-        transform: [{ scale: pressed && !disabled ? 0.98 : 1 }],
+        opacity: disabled ? 0.6 : pressed ? 0.72 : 1,
         flexShrink: 0,
       })}
     >

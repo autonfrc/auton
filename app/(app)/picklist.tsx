@@ -7,6 +7,7 @@ import { ActionChipPlain as ActionChip } from '../../components/ui/ActionChip'
 import { BarePanel as Panel } from '../../components/ui/Panel'
 import { CAPS_LABEL, MONO_DATA, MONO_LABEL, SANS, TAG_TEXT } from '../../lib/fonts'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { attachHoldDrag } from '../../lib/holdDrag'
 import { Animated, FlatList, Modal, Platform, Pressable, StyleProp, Text, TextInput, View, ViewStyle } from 'react-native'
 import { useSsrSafeWindowDimensions } from '../../lib/useHydrated'
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router'
@@ -97,8 +98,17 @@ function PickHeaderRow() {
     <Text style={PICK_HEAD}>{c}</Text>)))
 }
 
+type TouchDrag = { start: () => void; over: (team: number | null) => void; end: (toTeam: number | null) => void }
+
+/** The team whose card header is under (x, y), if any. */
+function pickTeamAt(x: number, y: number): number | null {
+  const el = document.elementFromPoint(x, y)?.closest?.('[data-pick-team]')
+  const n = el ? Number(el.getAttribute('data-pick-team')) : NaN
+  return Number.isFinite(n) ? n : null
+}
+
 function CardHeader({
-  style, onPress, draggable, dragging, onDragStart, onDragEnd, children,
+  style, onPress, draggable, dragging, onDragStart, onDragEnd, team, touchDrag, children,
 }: {
   style: any
   onPress: () => void
@@ -106,17 +116,45 @@ function CardHeader({
   dragging: boolean
   onDragStart: (e: any) => void
   onDragEnd: () => void
+  team: number
+  touchDrag?: TouchDrag
   children: React.ReactNode
 }) {
+  const ref = useRef<HTMLDivElement | null>(null)
+  const latest = useRef(touchDrag)
+  latest.current = touchDrag
+  // Touch screens drag after a 300 ms hold (lib/holdDrag.ts); the browser's own
+  // drag-and-drop (mouse) stays off there so it cannot start a second drag at
+  // the system long-press.
+  const [coarse, setCoarse] = useState(false)
+  useEffect(() => {
+    if (!IS_WEB || typeof window.matchMedia !== 'function') return
+    setCoarse(window.matchMedia('(pointer: coarse)').matches)
+  }, [])
+  useEffect(() => {
+    const el = ref.current
+    if (!IS_WEB || !el || !draggable || !coarse) return
+    return attachHoldDrag(el, () => ({
+      onStart: () => latest.current?.start(),
+      onMove: (x, y) => latest.current?.over(pickTeamAt(x, y)),
+      onEnd: (x, y) => latest.current?.end(x === null || y === null ? null : pickTeamAt(x, y)),
+    }))
+  }, [draggable, coarse])
   if (!IS_WEB) {
     return <Pressable style={style} onPress={onPress}>{children}</Pressable>
   }
+  const mouseDrag = draggable && !coarse
   return React.createElement('div', {
-    draggable: draggable || undefined,
-    onDragStart: draggable ? onDragStart : undefined,
-    onDragEnd: draggable ? onDragEnd : undefined,
+    ref,
+    'data-pick-team': team,
+    draggable: mouseDrag || undefined,
+    onDragStart: mouseDrag ? onDragStart : undefined,
+    onDragEnd: mouseDrag ? onDragEnd : undefined,
     onClick: onPress,
-    style: { ...style, display: style.display ?? 'flex', cursor: draggable ? (dragging ? 'grabbing' : 'grab') : 'pointer' },
+    style: {
+      ...style, display: style.display ?? 'flex', cursor: draggable ? (dragging ? 'grabbing' : 'grab') : 'pointer',
+      ...(draggable && coarse ? { userSelect: 'none', WebkitUserSelect: 'none', WebkitTouchCallout: 'none' } : null),
+    },
   }, children)
 }
 
@@ -585,6 +623,16 @@ export default function Picklist() {
                   onDragLeaveCard={() => handleDragLeave(item.team)}
                   onDropCard={(e) => handleDrop(e, item.team)}
                   columns={pickColumns}
+                  touchDrag={{
+                    start: () => { setDraggingTeam(item.team); setDragOverTeam(null) },
+                    over: (t) => setDragOverTeam(t !== null && t !== item.team ? t : null),
+                    end: (t) => {
+                      setDraggingTeam(null); setDragOverTeam(null)
+                      if (t === null || t === item.team) return
+                      const toIndex = entries.findIndex((en) => en.team === t)
+                      if (toIndex !== -1) reorderTeam(item.team, toIndex)
+                    },
+                  }}
                 />
               </Animated.View>
             )
@@ -723,13 +771,14 @@ type PickRowProps = {
   onDropCard: (e: any) => void
   /** Desktop: the header is a row of columns and the stats strip folds into it. */
   columns?: boolean
+  touchDrag?: TouchDrag
 }
 
 function PickRow({
   entry, rank, meta, scoutStats, isAdminOrLead, isFirst, isLast,
   onToggle, onMoveUp, onMoveDown, onRemove, onAI, canAI,
   aiLoading, aiSummary, aiError, onNoteChange, onAssign,
-  isDragging, isDragOver, onDragStart, onDragEnd, onDragOverCard, onDragLeaveCard, onDropCard, columns,
+  isDragging, isDragOver, onDragStart, onDragEnd, onDragOverCard, onDragLeaveCard, onDropCard, columns, touchDrag,
 }: PickRowProps) {
   const [expanded, setExpanded] = useState(false)
   const styles = makeStyles()
@@ -771,6 +820,8 @@ function PickRow({
         dragging={isDragging}
         onDragStart={onDragStart}
         onDragEnd={onDragEnd}
+        team={entry.team}
+        touchDrag={touchDrag}
       >
         <View style={[styles.rankCol, { width: 56, minHeight: 44 }]}>
           <Text style={[styles.rankNum, { fontSize: 28, lineHeight: 32, fontVariant: ['tabular-nums'] }]}>{rank}</Text>
@@ -817,6 +868,8 @@ function PickRow({
         dragging={isDragging}
         onDragStart={onDragStart}
         onDragEnd={onDragEnd}
+        team={entry.team}
+        touchDrag={touchDrag}
       >
         <View style={[styles.rankCol, { width: 40, minHeight: 40 }]}>
           <Text style={[styles.rankNum, { fontSize: 24, lineHeight: 28 }]}>{rank}</Text>

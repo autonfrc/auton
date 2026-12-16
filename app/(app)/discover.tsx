@@ -108,7 +108,7 @@ function Discover() {
                 <Text style={styles.countLabel}>
                   {results.length === 50 ? '50+ results' : `${results.length} ${results.length === 1 ? 'team' : 'teams'}`}
                 </Text>
-              ) : null
+              ) : undefined
             }
             renderItem={({ item }) => (
               <Pressable

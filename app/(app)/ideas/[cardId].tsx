@@ -31,6 +31,7 @@ import { MotionModal, useGhostExitRef } from '../../../components/ui/MotionModal
 import { SHEET_SCROLL_WEB } from '../../../components/ui/Modal'
 import { cv } from '../../../lib/cv'
 import { usePageLoading, usePageState } from '../../../lib/pageState'
+type ViewRef_View = React.ComponentRef<typeof View>
 
 const PAGE_HEADER_HEIGHT = theme.layout.pageHeaderHeight  // 72 — shared with sidebar divider
 const IS_WEB = Platform.OS === 'web'
@@ -179,7 +180,7 @@ function TodoMoveBtn({ dir, onPress, disabled }: { dir: 'up' | 'down'; onPress: 
 }
 
 function TodoDotsButton({ onOpenMenu }: { onOpenMenu: (anchor: { top: number; right: number }) => void }) {
-  const btnRef = useRef<View>(null)
+  const btnRef = useRef<ViewRef_View>(null)
   function handlePress(e: any) {
     e.stopPropagation?.()
     btnRef.current?.measureInWindow((x: number, y: number, width: number, height: number) => {
@@ -312,7 +313,7 @@ function TodoMenu({ anchor, onRename, onDelete, onClose }: {
   onClose: () => void
 }) {
   useCloseOnRouteChange(true, onClose)
-  const panelRef = useRef<View>(null)
+  const panelRef = useRef<ViewRef_View>(null)
   const layerRef = useGhostExitRef()
   useEffect(() => {
     if (!IS_WEB) return

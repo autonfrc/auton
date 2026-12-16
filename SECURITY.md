@@ -2,8 +2,12 @@
 
 ## Reporting a vulnerability
 
-Email **support@autonfrc.com** (a team address, read by whoever is on duty).
-Please include what you found, how to reproduce it, and what it could expose.
+Report it privately, either way:
+- **GitHub:** the repository's Security tab, "Report a vulnerability"
+  (private vulnerability reporting on https://github.com/autonfrc/auton);
+- **email:** **support@autonfrc.com** (a team address, read by whoever is on duty).
+
+Please do not open a public issue for a vulnerability. Please include what you found, how to reproduce it, and what it could expose.
 We aim to reply within 3 days. How AUTON is built and protected, and how
 incidents are handled: https://autonfrc.com/security
 

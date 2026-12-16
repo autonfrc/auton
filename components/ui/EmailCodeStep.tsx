@@ -62,7 +62,7 @@ export function EmailCodeStep({
   const [captchaToken, setCaptchaToken] = useState<string | null>(null)
   const captchaRef = useRef<CaptchaHandle>(null)
   const [verifying, setVerifying] = useState(false)
-  const inputRef = useRef<RNTextInput>(null)
+  const inputRef = useRef<React.ComponentRef<typeof RNTextInput>>(null)
   const lastTried = useRef('')
   // Delivery (signup with a password only, owner 2026-11-19): what Resend
   // reported for this address, and the "Wrong email?" panel.

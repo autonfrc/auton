@@ -3,6 +3,7 @@ import { usePageLoading, usePageState } from './pageState'
 import { fetchMemberNames } from './memberNames'
 import { supabase } from './supabase'
 import { FORMER_MEMBER } from './formerMember'
+import { formatDurationHours, formatSignedMinutes } from '../supabase/functions/_shared/duration'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -82,27 +83,14 @@ export function computeLiveHours(clockIn: string): number {
   return (Date.now() - inMs) / 3_600_000
 }
 
-/** Format decimal hours as "Xh Ym", "Xh", or "Y min". */
+/** Decimal hours as "6h 14m" / "6h" / "45m" (supabase/functions/_shared/duration.ts). */
 export function formatHours(h: number): string {
-  const totalMinutes = Math.floor(h * 60)
-  const hrs = Math.floor(totalMinutes / 60)
-  const mins = totalMinutes % 60
-  if (hrs === 0) return `${mins} min`
-  if (mins === 0) return `${hrs} h`
-  return `${hrs} h ${mins} min`
+  return formatDurationHours(h)
 }
 
-/** Format signed integer minutes as "+Xh Ym" / "−Xh Ym" for adjustment display. */
+/** Signed minutes for adjustments: "+1h 30m" / "−45m". */
 export function formatMinutes(m: number): string {
-  const prefix = m >= 0 ? '+' : '−'
-  const abs = Math.abs(m)
-  const hrs = Math.floor(abs / 60)
-  const mins = abs % 60
-  let body: string
-  if (hrs === 0) body = `${abs} min`
-  else if (mins === 0) body = `${hrs} h`
-  else body = `${hrs} h ${mins} min`
-  return prefix + body
+  return formatSignedMinutes(m)
 }
 
 // ── useMySignins ──────────────────────────────────────────────────────────────

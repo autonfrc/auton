@@ -50,6 +50,7 @@ import { theme } from '../../lib/theme'
 import { matchLabel } from '../../lib/matchLabel'
 import { EMPTY_LABEL, EMPTY_TEXT, ScoutingField, SectionLabel, SkeletonBar, Spinner } from '../../components/ui'
 import { cv } from '../../lib/cv'
+type ViewRef_View = React.ComponentRef<typeof View>
 
 const IS_WEB = Platform.OS === 'web'
 const BG          = '#1A1D23'
@@ -427,7 +428,7 @@ function EntryCard({
   const canOpenMenu = !editing && (canEdit || canDelete)
   const showDots = canOpenMenu && (IS_WEB ? (hovered || menuOpen) : true)
 
-  const anchorRef = useRef<View>(null)
+  const anchorRef = useRef<ViewRef_View>(null)
   const [menuAnchor, setMenuAnchor] = useState<{ top: number; right: number } | null>(null)
 
   function openMenuAt() {

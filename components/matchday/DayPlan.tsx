@@ -34,6 +34,8 @@ import {
 } from '../../lib/dayPlan'
 import { CONTENT_BLOCKED, type useDayPlan } from '../../lib/useDayPlan'
 import { cv } from '../../lib/cv'
+import { formatDurationMinutes } from '../../supabase/functions/_shared/duration'
+type ViewRef_View = React.ComponentRef<typeof View>
 
 const IS_WEB = Platform.OS === 'web'
 const FG = cv('var(--fg)', '#E3E5E6') as any
@@ -189,7 +191,7 @@ export function DayPlanTab({ plan, matches, ourTeam, canEdit, width, eventKey }:
 
   // A tap shows the details (owner, 2026-12-03): beside the block on the grid,
   // the standard dialog in the list; editors go on to EDIT from there.
-  const open = (e: LaneEntry, el?: View | null) => {
+  const open = (e: LaneEntry, el?: ViewRef_View | null) => {
     setEditing(null)
     if (!phone && el && typeof (el as any).measureInWindow === 'function') {
       ;(el as any).measureInWindow((x: number, y: number, w: number, h: number) => { setAnchor({ x, y, w, h }); setViewing(e) })
@@ -302,7 +304,7 @@ function entryLabel(e: LaneEntry): string {
 
 function Grid({ lanes, shown, axis, nameOf, nowMin, onOpen, loading, selectedId, ourTeam }: {
   lanes: Record<string, LaneEntry[]>; shown: typeof PLAN_GROUPS; axis: { start: number; end: number }
-  nameOf: (id: string) => string; nowMin: number | null; onOpen: (e: LaneEntry, anchor: View | null) => void; loading: boolean; selectedId: string | null; ourTeam: number
+  nameOf: (id: string) => string; nowMin: number | null; onOpen: (e: LaneEntry, anchor: ViewRef_View | null) => void; loading: boolean; selectedId: string | null; ourTeam: number
 }) {
   const units = useMemo(() => Object.fromEntries(shown.map((g) => [g.key, layoutUnits(lanes[g.key], { axisStart: axis.start, pxPerMin: PX, minHeight: MIN_H, rowHeight: ROW_H })])), [lanes, shown, axis])
   // A group can grow past the axis end; the grid grows with it.
@@ -368,9 +370,9 @@ function MatchLine({ entry, ourTeam, size = 13 }: { entry: LaneEntry; ourTeam: n
 
 function GridBlock({ entry, top, height, nameOf, onOpen, selected, ourTeam }: {
   entry: LaneEntry; top: number; height: number; nameOf: (id: string) => string
-  onOpen: (e: LaneEntry, anchor: View | null) => void; selected: boolean; ourTeam: number
+  onOpen: (e: LaneEntry, anchor: ViewRef_View | null) => void; selected: boolean; ourTeam: number
 }) {
-  const ref = useRef<View>(null)
+  const ref = useRef<ViewRef_View>(null)
   const meta = entryMeta(entry, nameOf)
   const isMatch = entry.kind === 'match'
   const isScout = entry.kind === 'scouting'
@@ -419,7 +421,7 @@ function GridBlock({ entry, top, height, nameOf, onOpen, selected, ourTeam }: {
 
 function GroupBox({ unit, top, onOpen, selectedId, ourTeam }: {
   unit: Extract<LaneUnit<LaneEntry>, { kind: 'group' }>; top: number
-  onOpen: (e: LaneEntry, anchor: View | null) => void; selectedId: string | null; ourTeam: number
+  onOpen: (e: LaneEntry, anchor: ViewRef_View | null) => void; selectedId: string | null; ourTeam: number
 }) {
   return (
     <View style={{
@@ -437,8 +439,8 @@ function GroupBox({ unit, top, onOpen, selectedId, ourTeam }: {
   )
 }
 
-function GroupRowLine({ row, onOpen, selected, ourTeam }: { row: GroupRow<LaneEntry>; onOpen: (e: LaneEntry, anchor: View | null) => void; selected: boolean; ourTeam: number }) {
-  const ref = useRef<View>(null)
+function GroupRowLine({ row, onOpen, selected, ourTeam }: { row: GroupRow<LaneEntry>; onOpen: (e: LaneEntry, anchor: ViewRef_View | null) => void; selected: boolean; ourTeam: number }) {
+  const ref = useRef<ViewRef_View>(null)
   const e = row.item
   const isScout = e.kind === 'scouting'
   return (
@@ -871,7 +873,7 @@ export function MyScheduleTab({ plan, matches, ourTeam, userId, width, eventKey 
 
 function minsLeft(ms: number): string {
   const m = Math.max(0, Math.round(ms / 60000))
-  return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`
+  return formatDurationMinutes(m)
 }
 
 function NowItem({ item, now, tz }: { item: DayItem; now: number; tz: string }) {

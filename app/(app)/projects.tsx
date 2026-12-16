@@ -1362,7 +1362,10 @@ function CompactProjectRow({ project, taskDone, taskTotal, duePreview, last, can
         {/* Grey secondary label — "Overdue by N days" / "Due in N days" /
             formatted date / "Undated" (overdue date display pass). Sits left
             of the status chip so due-ness and status read as two related,
-            not competing, signals on the same row. */}
+            not competing, signals on the same row. The label, the chip and
+            the ⋯ share one row centred on the chip (owner, 2026-12-15: the
+            label sat high next to the taller chip). */}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
         <Text style={{
           fontFamily: MONO_LABEL, fontSize: 11, letterSpacing: 0.5,
           color: (dueInfo ? cv(dueInfo.varName, dueInfo.hex) : cv('var(--muted)', MUTED)) as any, flexShrink: 0,
@@ -1389,6 +1392,7 @@ function CompactProjectRow({ project, taskDone, taskTotal, duePreview, last, can
             <Text style={{ fontFamily: MONO_LABEL, fontSize: 15, color: cv('var(--muted)', MUTED) as any }}>⋯</Text>
           </Pressable>
         )}
+        </View>
       </View>
 
       {!!taskInfo && (

@@ -136,7 +136,7 @@ export function useChannelMessages(channelId: string | null) {
   const [loading, setLoading]         = useState(false)
   const [error, setError]             = useState<string | null>(null)
   const heartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null)
-  const appStateRef  = useRef(AppState.currentState)
+  const appStateRef  = useRef<string>(AppState.currentState ?? 'active')
 
   // Merge a LoadResult into profilesMap.
   // Only marks IDs as null (deleted) when the query succeeded with 0 rows —

@@ -31,6 +31,7 @@ import { BackNavProvider, noteRoute, useBackNavState } from '../../lib/backNav'
 import { useWindowScrollShell } from '../../lib/windowScroll'
 import { kv } from '../../lib/kv'
 import { cv } from '../../lib/cv'
+type ViewRef_View = React.ComponentRef<typeof View>
 
 const SIDEBAR_BP   = 768   // show sidebar vs bottom bar; sidebar is full-labeled at every width it shows
 const IS_WEB = Platform.OS === 'web'
@@ -295,8 +296,8 @@ export function BottomNav({ children }: BottomNavProps) {
   const [drawerMounted, setDrawerMounted] = useState(false)
   const drawerAnim = useRef(new Animated.Value(0)).current
   const reduceMotion = useReducedMotion()
-  const drawerRef = useRef<View>(null)
-  const menuButtonRef = useRef<View>(null)
+  const drawerRef = useRef<ViewRef_View>(null)
+  const menuButtonRef = useRef<ViewRef_View>(null)
 
   useEffect(() => {
     if (drawerOpen) {
@@ -519,7 +520,7 @@ function Sidebar({ full, activeKey, liveRole, liveTeamNumber, profile, isTeamles
   // going out and another coming on. It follows the active item's hover nudge
   // with the item's own 150ms. First placement does not slide.
   const itemEls = useRef<(HTMLElement | null)[]>([])
-  const navBoxRef = useRef<View>(null)
+  const navBoxRef = useRef<ViewRef_View>(null)
   const markerCause = useRef<'move' | 'hover'>('move')
   const lastActive = useRef(activeKey)
   const [marker, setMarker] = useState<{ x: number; y: number; h: number; show: boolean; ready: boolean }>({ x: 0, y: 0, h: 0, show: false, ready: false })
@@ -834,7 +835,7 @@ function Sidebar({ full, activeKey, liveRole, liveTeamNumber, profile, isTeamles
         <Animated.View style={{
           paddingHorizontal: 12, paddingTop: 16, gap: 6,
           ...(IS_WEB ? {
-            position: 'fixed' as any, bottom: 16, width: 224,
+            position: 'fixed' as any, bottom: 'calc(16px + var(--sab, 0px))' as any, width: 224,
             paddingHorizontal: 12, gap: 6,
             backgroundColor: cv('var(--panel)', theme.colors.surface) as any,
             zIndex: Z.drawer,

@@ -479,7 +479,7 @@ function MemberView({
   const downloadCsv = () => {
     if (!IS_WEB || typeof document === 'undefined') return
     const rows = [
-      'meeting_title,date,season,clock_in,clock_out,hours,auto_signed_out',
+      'meeting_title,date,season,clock_in,clock_out,hours,time,auto_signed_out',
       ...signins
         .filter(s => s.clock_out_at && (s.meetings as { season?: number } | null)?.season === season)
         .map(s => {
@@ -487,10 +487,12 @@ function MemberView({
           const date  = s.clock_in_at ? new Date(s.clock_in_at).toISOString().slice(0, 10) : ''
           const cIn   = s.clock_in_at ? new Date(s.clock_in_at).toISOString() : ''
           const cOut  = s.clock_out_at ? new Date(s.clock_out_at).toISOString() : ''
-          const hrs   = s.clock_in_at && s.clock_out_at ? computeHours(s.clock_in_at, s.clock_out_at).toFixed(2) : ''
+          const h     = s.clock_in_at && s.clock_out_at ? computeHours(s.clock_in_at, s.clock_out_at) : null
+          const hrs   = h === null ? '' : h.toFixed(2)
+          const time  = h === null ? '' : formatHours(h)
           // auto_signed_out: End Meeting, the end-time close or Sign Out Everyone
           // closed it, not the student (signins.auto_closed).
-          return `${csvCell(title)},${date},${season},${cIn},${cOut},${hrs},${s.auto_closed ? 'yes' : 'no'}`
+          return `${csvCell(title)},${date},${season},${cIn},${cOut},${hrs},${time},${s.auto_closed ? 'yes' : 'no'}`
         }),
     ]
     saveTextFile(`my-hours-team${teamNumber ?? 'x'}-${season}.csv`, rows.join('\n') + '\n')
@@ -549,7 +551,7 @@ function MemberView({
           </Text>
           {!loading && !!openSession && (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8 }}>
-              <View className="led-live" style={{ width: 7, height: 7, borderRadius: theme.radius.full, backgroundColor: cv('var(--live)', LIVE) as any }} />
+              <View {...({ className: 'led-live' } as object)} style={{ width: 7, height: 7, borderRadius: theme.radius.full, backgroundColor: cv('var(--live)', LIVE) as any }} />
               <Text style={{ fontFamily: MONO_LABEL, fontSize: 11, letterSpacing: 0.5, color: cv('var(--live)', LIVE) as any }}>
                 +{formatHours(liveHours)} live
               </Text>
@@ -645,7 +647,7 @@ function TimelineStatus({ item }: { item: TimelineItem }) {
     if (item.isOpen) {
       return (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <View className="led-live" style={{ width: 6, height: 6, borderRadius: theme.radius.full, backgroundColor: cv('var(--live)', LIVE) as any }} />
+          <View {...({ className: 'led-live' } as object)} style={{ width: 6, height: 6, borderRadius: theme.radius.full, backgroundColor: cv('var(--live)', LIVE) as any }} />
           <Text style={{ fontFamily: MONO_LABEL, fontSize: 11, letterSpacing: 0.5, fontWeight: '600', color: cv('var(--live)', LIVE) as any }}>LIVE</Text>
         </View>
       )
@@ -785,7 +787,7 @@ function TimelineRow({
         </View>
         {item.isOpen ? (
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <View className="led-live" style={{ width: 6, height: 6, borderRadius: theme.radius.full, backgroundColor: cv('var(--live)', LIVE) as any }} />
+            <View {...({ className: 'led-live' } as object)} style={{ width: 6, height: 6, borderRadius: theme.radius.full, backgroundColor: cv('var(--live)', LIVE) as any }} />
             <Text style={{ fontFamily: MONO_LABEL, fontSize: 11, letterSpacing: 0.5, fontWeight: '600', color: cv('var(--live)', LIVE) as any }}>
               LIVE
             </Text>

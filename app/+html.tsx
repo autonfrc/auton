@@ -1,15 +1,21 @@
-import { ScrollViewStyleReset } from 'expo-router/html'
+import { ScrollViewStyleReset, useServerDocumentContext } from 'expo-router/html'
 import type { PropsWithChildren } from 'react'
 import { webFontFaceCss } from '../lib/webFonts'
 
 export default function Root({ children }: PropsWithChildren) {
+  // Expo SDK 58 hands the page's own assets to this file: headNodes (React
+  // Native Web's styles, CSS, head scripts) and bodyNodes (the app bundle).
+  // Without them the exported pages ship with no app script at all and never
+  // start (found on the SDK 58 upgrade, 2026-12-15). Same order as SDK 57:
+  // our CSS first, then headNodes; the bundle after the page.
+  const { htmlAttributes, bodyAttributes, headNodes, bodyNodes } = useServerDocumentContext()
   return (
-    <html lang="en" style={{ backgroundColor: '#0C0D0F' }}>
+    <html {...htmlAttributes} lang="en" style={{ backgroundColor: '#0C0D0F' }}>
       <head>
         <meta charSet="utf-8" />
         <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
         {/* Pinch-zoom stays on (WCAG 1.4.4). Fields are 16px+ on touch screens so iOS does not zoom on focus. */}
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         {/* The browser chrome and the area a rubber-band bounce reveals are the app's own background. */}
         <meta name="theme-color" content="#0C0D0F" />
         {/* The app is private: keep it out of search results. robots.txt ALLOWS crawling so Google can see this noindex (and the X-Robots-Tag header) and drop old entries. */}
@@ -65,9 +71,11 @@ export default function Root({ children }: PropsWithChildren) {
             app's fonts as soon as they download (lib/webFonts.ts). */}
         <style id="auton-webfonts-static" dangerouslySetInnerHTML={{ __html: webFontFaceCss() }} />
         <style dangerouslySetInnerHTML={{ __html: CSS }} />
+        {headNodes}
       </head>
-      <body style={{ backgroundColor: '#0C0D0F' }}>
+      <body {...bodyAttributes} style={{ backgroundColor: '#0C0D0F' }}>
         {children}
+        {bodyNodes}
       </body>
     </html>
   )
@@ -83,12 +91,20 @@ const CSS = `
   outline-offset:2px !important;
 }
 /* Button feedback (polish v2, A5/B4; lib/pressFeedback.ts marks the
-   elements): hover lifts brightness a little, press scales to 0.97. No
-   accent fill, no bounce; the release is a touch slower than the press. */
-.pf-btn{transition:transform 140ms cubic-bezier(.2,0,0,1),filter 120ms ease-out}
+   elements): hover lifts brightness a little, press dims at once. No accent
+   fill, no movement. */
+.pf-btn{transition:filter 120ms ease-out,opacity 120ms ease-out}
 .pf-hover{filter:brightness(1.22)}
-.pf-press{transform:scale(.97);filter:brightness(1.12);transition-duration:70ms,70ms}
-@media (prefers-reduced-motion: reduce){.pf-press{transform:none}}
+/* Pressed = opacity only, at once (owner's iPhone report, 2026-12-15): the old
+   0.97 scale and brightness filter moved buttons and cut their 1px edges on
+   iOS (scouting +/- lost a top or bottom border, choice chips jumped). Never a
+   transform, a border or a size change on press. */
+.pf-press{opacity:.72;transition-duration:0ms}
+/* No double-tap-to-zoom wait on taps (pinch zoom stays on: manipulation keeps
+   it). :where() has no specificity, so anything that sets its own
+   touch-action (drag grips, the crop circle, the path pad) still wins. */
+:where(html,body,a,button,input,select,textarea,label,summary,[role="button"],[role="tab"],[role="link"],[role="checkbox"],[role="switch"],[role="radio"],[tabindex]){touch-action:manipulation}
+:where(html){-webkit-tap-highlight-color:transparent}
 /* B8: success pulse on the control that just succeeded: one neutral white
    ring that expands and fades (never the blue live accent). B18: a label,
    spinner or chevron that replaces another fades in instead of popping. Both
@@ -268,6 +284,17 @@ html.wscroll{scrollbar-width:none}
 html.wscroll::-webkit-scrollbar{display:none}
 html.wscroll body{position:static;overflow:visible;width:auto}
 html.wscroll #root{height:auto;min-height:100vh;min-height:100dvh;overflow-x:clip}
+/* Safe area (owner, 2026-12-16; lib/safeArea.ts). viewport-fit=cover lets the
+   Home Screen app draw to the screen's edges, so nothing pinned to an edge
+   may sit under the rounded corners, the home indicator or (landscape) the
+   notch. --sab is the bottom inset while the keyboard is closed and 0 while
+   it is open (the keyboard already covers that strip). Every bottom-pinned
+   bar uses it: the chat screen (composer), the phone drawer's footer, the
+   sidebar; dialogs read env() themselves (ModalSheet). */
+:root{--sab:env(safe-area-inset-bottom,0px)}
+html.kb-open{--sab:0px}
+#root{box-sizing:border-box;padding-left:env(safe-area-inset-left,0px);padding-right:env(safe-area-inset-right,0px)}
+html.wscroll [data-ws-fill]{padding-bottom:var(--sab)!important}
 /* The active page's ancestors (the shell and the Stack's absolutely
    positioned screen containers) grow with the page instead of being pinned to
    the window height. Inactive screens are display:none, so never affected. */
@@ -275,7 +302,7 @@ html.wscroll [data-ws-anc]{position:relative!important;top:auto!important;bottom
 /* A page's own scroll root becomes a plain block; x stays clipped as before. */
 html.wscroll [data-ws-page]{overflow-x:clip!important;overflow-y:visible!important;height:auto!important}
 /* Desktop and iPad: the sidebar stays put, full height, while the window scrolls. */
-html.wscroll [data-ws-side]{position:sticky!important;top:10px;height:calc(100vh - 20px)!important;height:calc(100dvh - 20px)!important;align-self:flex-start}
+html.wscroll [data-ws-side]{position:sticky!important;top:10px;height:calc(100vh - 20px - var(--sab))!important;height:calc(100dvh - 20px - var(--sab))!important;align-self:flex-start}
 /* Phone: the menu button / back chevron stays at the top of the window. Sticky
    (not fixed) and first in the shell's column, taking no height, so in a top
    bounce it moves with the header beside it instead of parting from it

@@ -17,7 +17,7 @@ const TEXT_LOW    = '#636C78'
 // RN TextInput — pass any extra style (minHeight, flex, textAlignVertical
 // for multiline, etc.) via the style prop, it's applied after the base
 // style so callers can extend without fighting it.
-export const TextInput = React.forwardRef<RNTextInput, TextInputProps>(function TextInput(
+export const TextInput = React.forwardRef<React.ComponentRef<typeof RNTextInput>, TextInputProps>(function TextInput(
   { style, onFocus, onBlur, ...props }, ref,
 ) {
   const [focused, setFocused] = useState(false)

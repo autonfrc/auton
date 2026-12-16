@@ -229,7 +229,7 @@ function BackButton({ label, onPress, style }: { label: string; onPress: () => v
         borderWidth: 1, borderColor: BUTTON_EDGE, backgroundColor: BUTTON_FILL,
         borderRadius: theme.radius.control,
         ...(hovered ? ({ filter: 'brightness(1.12)' } as object) : null),
-        transform: [{ scale: pressed ? 0.97 : 1 }],
+        opacity: pressed ? 0.72 : 1,
         ...(style ?? null),
       })}
     >

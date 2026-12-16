@@ -2,6 +2,7 @@ import { createClient } from '@supabase/supabase-js'
 import { getMembership, isAdult, isModuleOff, MODULE_OFF_MESSAGE } from '../_shared/access.ts'
 import { withCors } from '../_shared/cors.ts'
 import { clientError } from '../_shared/errors.ts'
+import { formatDurationMinutes } from '../_shared/duration.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -59,7 +60,7 @@ Deno.serve(withCors(async (req) => {
   const { data: meetings, error: mErr } = await meetingsQuery
   if (mErr) return json({ error: clientError(mErr, 'Could not build the export. Try again.', 'team-csv') }, 500)
   if (!meetings || meetings.length === 0) {
-    return csvResponse('display_name,meeting_title,date,season,clock_in,clock_out,hours,auto_signed_out\n', teamNumber, season)
+    return csvResponse('display_name,meeting_title,date,season,clock_in,clock_out,hours,time,auto_signed_out\n', teamNumber, season)
   }
 
   const meetingIds = meetings.map((m) => m.id)
@@ -76,7 +77,7 @@ Deno.serve(withCors(async (req) => {
   if (sErr) return json({ error: clientError(sErr, 'Could not build the export. Try again.', 'team-csv') }, 500)
 
   const rows = [
-    'display_name,meeting_title,date,season,clock_in,clock_out,hours,auto_signed_out',
+    'display_name,meeting_title,date,season,clock_in,clock_out,hours,time,auto_signed_out',
   ]
 
   for (const s of signins ?? []) {
@@ -91,10 +92,14 @@ Deno.serve(withCors(async (req) => {
     const hours = s.clock_in_at && s.clock_out_at
       ? ((new Date(s.clock_out_at).getTime() - new Date(s.clock_in_at).getTime()) / 3_600_000).toFixed(2)
       : ''
+    // time: the same length as people see it in the app ("6h 14m").
+    const time = s.clock_in_at && s.clock_out_at
+      ? formatDurationMinutes((new Date(s.clock_out_at).getTime() - new Date(s.clock_in_at).getTime()) / 60_000)
+      : ''
     // auto_signed_out: End Meeting, the end-time close or Sign Out Everyone
     // closed it, not the student (signins.auto_closed).
     const auto = s.clock_out_at ? (s.auto_closed ? 'yes' : 'no') : ''
-    rows.push(`${name},${title},${date},${seasonVal},${clockIn},${clockOut},${hours},${auto}`)
+    rows.push(`${name},${title},${date},${seasonVal},${clockIn},${clockOut},${hours},${time},${auto}`)
   }
 
   return csvResponse(rows.join('\n') + '\n', teamNumber, season)

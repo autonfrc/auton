@@ -1,3 +1,4 @@
+import type { ComponentRef, RefObject } from 'react'
 import { ModalBtn } from '../../../components/ui/ModalBtn'
 import { UNSEND_NOTICE } from '../../../lib/auditors'
 import { AuditorNotice } from '../../../components/ui/AuditorNotice'
@@ -68,6 +69,8 @@ import { useReducedMotion } from '../../../lib/useReducedMotion'
 import { MOTION } from '../../../lib/motion'
 import { kv } from '../../../lib/kv'
 import { cv } from '../../../lib/cv'
+type ViewRef_TextInput = ComponentRef<typeof TextInput>
+type ViewRef_View = ComponentRef<typeof View>
 
 // ── Design tokens ─────────────────────────────────────────────────────────────
 
@@ -230,7 +233,7 @@ export default function ChannelScreen() {
 
   const listRef      = useRef<FlatList<Message>>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
-  const inputRef     = useRef<TextInput>(null)
+  const inputRef     = useRef<ViewRef_TextInput>(null)
 
   // Reply ref map: keyed by the ORIGINAL message's id, value is its preview data.
   // PostgREST self-referential joins return children (replies-TO-this), not parent
@@ -1172,9 +1175,9 @@ function PollOptionRow({ label, count, total, mine, revealed, voters, disabled, 
           mine && S.pollOptionMine,
           hovered && !mine && !disabled && S.pollOptionHover,
           { opacity: disabled && !mine ? 0.75 : 1 },
-          // A soft, short press (no bounce); off under reduced motion.
-          { transform: [{ scale: pressed && !disabled && !reduceMotion ? 0.98 : 1 }] },
-          IS_WEB && ({ transition: reduceMotion ? 'none' : 'transform 120ms ease-out, background-color 120ms ease-out, border-color 120ms ease-out' } as any),
+          // Pressed = opacity only, never a transform (owner, 2026-12-15).
+          pressed && !disabled && { opacity: 0.72 },
+          IS_WEB && ({ transition: reduceMotion ? 'none' : 'background-color 120ms ease-out, border-color 120ms ease-out' } as any),
         ]}
         {...(IS_WEB && !disabled ? { onMouseEnter: () => setHovered(true), onMouseLeave: () => setHovered(false) } : null)}
       >
@@ -1703,7 +1706,7 @@ function AnnouncementCard({
   const isPinned = isRecent && !dismissed
   const isOwn = item.author_id === userId
   const showDots = isOwn || canManage
-  const anchorRef = useRef<View>(null)
+  const anchorRef = useRef<ViewRef_View>(null)
   function openMenuAt() {
     anchorRef.current?.measureInWindow((x, y, width, height) => {
       onOpenMenu(item, { top: y + height + 4, right: Dimensions.get('window').width - (x + width) })
@@ -1715,7 +1718,7 @@ function AnnouncementCard({
   // save) AND still performs whatever was actually clicked, in one click.
   // Same mousedown-without-stopPropagation approach as MessageBubble's
   // outside-click handling.
-  const editBoxRef = useRef<View>(null)
+  const editBoxRef = useRef<ViewRef_View>(null)
   useEffect(() => {
     if (!IS_WEB || !editing) return
     function handleOutside(e: MouseEvent) {
@@ -2009,7 +2012,7 @@ type QuickReaction = { emoji: string; active: boolean; onPress: () => void }
 // its top edge, none of the message above) — restore that single number to
 // revert this half of the change.
 const REACTION_BUBBLE_TOP = -16
-function MessageHoverToolbar({ reactions, onOpenMenu, innerRef }: { reactions: QuickReaction[]; onOpenMenu: () => void; innerRef: { current: View | null } }) {
+function MessageHoverToolbar({ reactions, onOpenMenu, innerRef }: { reactions: QuickReaction[]; onOpenMenu: () => void; innerRef: RefObject<ViewRef_View | null> }) {
   return (
     <View ref={innerRef} style={{
       position: 'absolute', top: REACTION_BUBBLE_TOP, right: 4, zIndex: 5,
@@ -2086,7 +2089,7 @@ function MessageMenu({ anchor, onReply, canEdit, onEdit, isOwn, onUnsend, onClos
   onClose: () => void
 }) {
   useCloseOnRouteChange(true, onClose)
-  const panelRef = useRef<View>(null)
+  const panelRef = useRef<ViewRef_View>(null)
   const layerRef = useGhostExitRef()
   useEffect(() => {
     if (!IS_WEB) return
@@ -2238,7 +2241,7 @@ function MessageBubble({
   // mousedown-without-stopPropagation approach as MessageMenu's outside-click
   // handling above: we never preventDefault/stopPropagation, so the same
   // physical click goes on to hit its real target right after we cancel.
-  const editBoxRef = useRef<View>(null)
+  const editBoxRef = useRef<ViewRef_View>(null)
   useEffect(() => {
     if (!IS_WEB || !editing) return
     function handleOutside(e: MouseEvent) {
@@ -2300,8 +2303,8 @@ function MessageBubble({
     ? { onMouseEnter: () => setRevealed(true), onMouseLeave: () => setRevealed(false) }
     : {}
 
-  const anchorRef = useRef<View>(null)
-  const toolbarRef = useRef<View>(null)
+  const anchorRef = useRef<ViewRef_View>(null)
+  const toolbarRef = useRef<ViewRef_View>(null)
   const [menuAnchor, setMenuAnchor] = useState<{ top: number; right: number } | null>(null)
 
   // Anchored to the reaction toolbar (toolbarRef), not the message content

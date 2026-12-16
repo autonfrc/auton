@@ -3,6 +3,7 @@ import { Modal, Platform, View } from 'react-native'
 import { MOTION, usePresence } from '../../lib/motion'
 import { useCloseOnRouteChange } from '../../lib/routeChange'
 import { useBackGuard } from '../../lib/historyGuard'
+type ViewRef_View = React.ComponentRef<typeof View>
 
 const IS_WEB = Platform.OS === 'web'
 
@@ -45,7 +46,7 @@ export function MotionModal({ visible, kind = 'dialog', onRequestClose, onExited
     wasMounted.current = mounted
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mounted])
-  const layerRef = React.useRef<View>(null)
+  const layerRef = React.useRef<ViewRef_View>(null)
   const mountedAt = React.useRef(Date.now())
   React.useLayoutEffect(() => () => {
     if (!IS_WEB || noExitCopy) return

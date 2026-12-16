@@ -52,6 +52,7 @@ import { webFieldName } from '../../lib/webFieldName'
 import { PAGE_TITLE } from '../../lib/pageHeader'
 import { kv } from '../../lib/kv'
 import { cv } from '../../lib/cv'
+import { formatDurationMinutes } from '../../supabase/functions/_shared/duration'
 
 /** Largest photo the avatar picker accepts; only its 512px crop is uploaded. */
 export const AVATAR_PICK_MAX_BYTES = 25 * 1024 * 1024
@@ -566,10 +567,22 @@ export default function Settings() {
   // to it from there. See AvatarCropModal for crop/rotate + the upload step.
   function pickAvatar() {
     if (Platform.OS !== 'web') return
+    // iOS Safari (owner's iPhone report, 2026-12-15): a file input that is not
+    // in the document can be garbage-collected while the photo picker is open,
+    // so confirming a photo (the picker's ✓) delivered nothing. The input stays
+    // in the page, hidden, until the pick is done or cancelled.
     const input = document.createElement('input') as HTMLInputElement
     input.type = 'file'; input.accept = 'image/jpeg,image/png,image/webp'
+    input.setAttribute('aria-hidden', 'true')
+    input.tabIndex = -1
+    Object.assign(input.style, { position: 'fixed', left: '-9999px', top: '0', width: '1px', height: '1px', opacity: '0' })
+    document.body.appendChild(input)
+    const done = () => { input.remove() }
+    input.addEventListener('cancel', done)
     input.onchange = () => {
-      const file = input.files?.[0]; if (!file) return
+      const file = input.files?.[0]
+      done()
+      if (!file) return
       // Only the 512px crop is uploaded (well under the bucket's 2 MB), so the
       // original can be a full-size phone photo; the cap only spares the
       // browser from decoding something huge (owner's bug report 2026-12-03:
@@ -1286,7 +1299,7 @@ export default function Settings() {
                             {a.hours_by_member.length === 0 ? (
                               <EmptyRow text="No hours logged." />
                             ) : a.hours_by_member.map((h) => (
-                              <ArchiveDataRow key={h.user_id} label={h.display_name} value={`${Math.round(h.total_minutes / 60)}h`} />
+                              <ArchiveDataRow key={h.user_id} label={h.display_name} value={formatDurationMinutes(h.total_minutes)} />
                             ))}
 
                             <ArchiveSectionLabel>SCOUTING BY MEMBER</ArchiveSectionLabel>

@@ -262,7 +262,7 @@ export default function ScoutIndex() {
             {...({ dataSet: { wsPage: '1' } } as object)}
             data={[] as Assignment[]}
             keyExtractor={(a) => a.id}
-            renderItem={null}
+            renderItem={() => null}
             // Passed as elements, not inline arrow functions — FlatList treats a
             // function prop as a brand-new component type on every render, which
             // remounts the whole subtree (and any TextInput inside loses focus

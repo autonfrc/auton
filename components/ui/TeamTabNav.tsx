@@ -65,6 +65,8 @@ const DENSITY = [
   { padH: 6,  gap: 4, ls: 0,   fs: 11, short: true  },
 ] as const
 const TabDensity = createContext(0)
+/** Widest a tab chip grows to on a wide screen (web). */
+export const TAB_CHIP_MAX = 200
 // A row whose sizes come from CSS width breakpoints (app/+html.tsx, "Team tab
 // row") instead of being measured after load: the Team row, whose five labels
 // are fixed. The pre-rendered page and the live app then draw the same chips
@@ -107,6 +109,10 @@ export function PageTabChip({ label, shortLabel, active, onPress, testID, hidden
       {...(cssFit && IS_WEB ? ({ dataSet: { tabchip: '1' } } as object) : null)}
       style={({ pressed }) => ({
         flexShrink: 0,
+        // The chips share the row's width (owner, 2026-12-15): each grows from
+        // its own width, up to TAB_CHIP_MAX on a wide screen; the label stays
+        // centred.
+        ...(IS_WEB ? { flexGrow: 1, flexBasis: 'auto', maxWidth: TAB_CHIP_MAX, alignItems: 'center' as const } : null),
         paddingVertical: 6,
         ...(cssFit ? null : { paddingHorizontal: d.padH }),
         // The slot stays; the chip fades in when it is shown.
@@ -244,8 +250,9 @@ export function PageTabRow({ children, cssFit = false }: {
             ...(cssFit ? null : { gap: d.gap }),
             flexShrink: 0,
             ...SUBNAV_SPACING,
-            // The hairline below the bar replaces the old negative margin.
-            paddingBottom: 10, marginBottom: 0,
+            // The hairline below the bar replaces the old negative margin; equal
+            // space above and below the chips (owner, 2026-12-15).
+            paddingTop: 12, paddingBottom: 12, marginBottom: 0,
             overflowX: 'auto' as const,
             scrollbarWidth: 'none' as const,
             msOverflowStyle: 'none' as const,

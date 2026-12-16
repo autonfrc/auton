@@ -12,6 +12,7 @@ import { BottomNav } from '../../components/ui'
 import { useThemeColors } from '../../lib/ThemeContext'
 import { clearUserDC } from '../../lib/dataCache'
 import { clearAllCachedAccess } from '../../lib/access'
+import { usePrefetchRouteCode } from '../../lib/prefetchRoutes'
 
 // TeamProvider lives here, not at the true app root: this layout unmounts
 // whenever the user leaves the (app) route group (sign-out navigates to the
@@ -36,6 +37,10 @@ function AppLayoutInner() {
   const pathname = usePathname()
   const colors = useThemeColors()
   const prevUserIdRef = useRef<string | null>(null)
+
+  // Every screen's code loads in the background once the app is up, so a tab
+  // opens at once instead of showing an empty frame (lib/prefetchRoutes.ts).
+  usePrefetchRouteCode(!!session)
 
   // Offline scouting (lib/offline/queue.ts): waiting entries upload by themselves.
   useEffect(() => { startUploadRunner() }, [])
