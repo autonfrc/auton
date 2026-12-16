@@ -35,17 +35,30 @@ export function watchKeyboard(): () => void {
       const touch = window.matchMedia?.('(pointer: coarse)').matches ?? false
       const open = vv ? keyboardLikelyOpen(window.innerHeight, vv.height, focused) || (touch && focused) : false
       html.classList.toggle('kb-open', open)
+      // The visible area, for screens that fill the window (chat): #root
+      // follows it while the keyboard is open, so the header never moves.
+      if (vv) {
+        html.style.setProperty('--vvh', `${Math.round(vv.height)}px`)
+        html.style.setProperty('--vvt', `${Math.round(vv.offsetTop)}px`)
+      }
+      // iOS may scroll the page to show the focused field; on a fill screen
+      // the page never scrolls (the visual viewport handles it).
+      if (open && html.classList.contains('ws-fillpage') && window.scrollY !== 0) window.scrollTo(0, 0)
     })
   }
   vv?.addEventListener('resize', update)
+  vv?.addEventListener('scroll', update)
   document.addEventListener('focusin', update)
   document.addEventListener('focusout', update)
   update()
   return () => {
     cancelAnimationFrame(raf)
     vv?.removeEventListener('resize', update)
+    vv?.removeEventListener('scroll', update)
     document.removeEventListener('focusin', update)
     document.removeEventListener('focusout', update)
     html.classList.remove('kb-open')
+    html.style.removeProperty('--vvh')
+    html.style.removeProperty('--vvt')
   }
 }

@@ -1,4 +1,3 @@
-import { BUTTON_EDGE, BUTTON_FILL, BUTTON_FILL_ACTIVE } from '../../lib/buttonStyles'
 import { MONO_DATA, MONO_LABEL, SANS } from '../../lib/fonts'
 import { useCallback, useEffect, useState } from 'react'
 import {
@@ -18,6 +17,8 @@ import { ClockInFlash, SectionLabel, Spinner } from '../../components/ui'
 import { PAGE_TITLE, titleInset } from '../../lib/pageHeader'
 import { PageTitle } from '../../components/ui/PageTitle'
 import { cv } from '../../lib/cv'
+import { PickChip } from '../../components/ui/PickChip'
+import { defaultLocationId, locationErrorText, useTeamLocations } from '../../lib/locations'
 
 const IS_WEB = Platform.OS === 'web'
 const BG          = '#1A1D23'
@@ -33,8 +34,6 @@ const PANEL_INSET = '#161A20'
 const SURFACE_ALT = '#262E37'
 const TEXT_LOW    = '#636C78'
 
-type SubTeamOption = { id: string; name: string; color: string | null }
-
 export default function ClockIn() {
   const { width } = useSsrSafeWindowDimensions()
   const { currentTeamNumber, currentMembership, loading: teamLoading } = useTeam()
@@ -46,76 +45,34 @@ export default function ClockIn() {
   // Adults (team admin, mentors) do not clock in; students do.
   const isMentor = accessOf(currentMembership).isAdult
 
-  // Sub-team picker — options are the MEMBER'S OWN sub-teams on this team
-  // only, never the full team roster of sub-teams (a member picking a lane
-  // they don't belong to would make the hours breakdown lie). "General"
-  // (null) is always available as an implicit option, not fetched.
-  const [subTeamOptions, setSubTeamOptions] = useState<SubTeamOption[]>([])
-  const [selectedSubTeamId, setSelectedSubTeamId] = useState<string | null>(null)
+  // Location (migration 204, owner 2026-12-16): once the team has any
+  // location, every sign-in names one. Preselected with the location of the
+  // student's latest sign-in when it is still in use, else the first; with one
+  // location there is no choice to make. The server checks it again.
+  const { active: locations, loaded: locationsLoaded } = useTeamLocations(currentTeamNumber)
+  const [lastUsedLocation, setLastUsedLocation] = useState<string | null>(null)
+  const [pickedLocation, setPickedLocation] = useState<string | null>(null)
+  const selectedLocationId = pickedLocation && locations.some((l) => l.id === pickedLocation)
+    ? pickedLocation
+    : defaultLocationId(locations, lastUsedLocation)
 
-  // Reset entry state when the screen re-focuses
-  useFocusEffect(useCallback(() => {
-    setCode('')
-    setError('')
-  }, []))
-
-  // Fetch the member's own sub-team memberships + their primary_sub_team_id
-  // default. Both scoped to currentTeamNumber, so selectedSubTeamId can never
-  // hold an id belonging to a different team by construction — 098's insert
-  // check is redundant here rather than load-bearing, but it's the real gate.
   useEffect(() => {
-    setSubTeamOptions([])
-    setSelectedSubTeamId(null)
+    setLastUsedLocation(null)
+    setPickedLocation(null)
     if (!currentTeamNumber) return
     let cancelled = false
     ;(async () => {
       const { data: { user } } = await supabase.auth.getUser()
       if (!user || cancelled) return
-
-      const [subTeamsRes, profileRes] = await Promise.all([
-        supabase
-          .from('sub_team_members')
-          .select('sub_team_id, sub_teams(id, name, color, is_general)')
-          .eq('team_number', currentTeamNumber)
-          .eq('user_id', user.id),
-        supabase
-          .from('profiles')
-          .select('primary_sub_team_id')
-          .eq('id', user.id)
-          .maybeSingle(),
-      ])
-      if (cancelled) return
-
-      // Supabase types a join relation as an array even for a single row —
-      // cast at the call site rather than reshaping the query (CLAUDE.md).
-      // is_general is excluded here, not just left unfetched: migration 108
-      // auto-enrolls every member into the "General" sub-team via
-      // sub_team_members, so this query returns it like any other real
-      // membership. Without this filter it showed up as a second, real
-      // "General" option (sub_team_id = its actual uuid) alongside the
-      // always-present implicit "General" chip below (sub_team_id = null) —
-      // same label, two different underlying values. It also silently broke
-      // the "exactly one sub-team → default to it" tier (count was always
-      // inflated by 1) and the "hide the picker with no real memberships"
-      // case (count was never 0).
-      const options = ((subTeamsRes.data ?? []) as any[])
-        .map((r) => r.sub_teams as unknown as (SubTeamOption & { is_general: boolean }) | null)
-        .filter((s): s is SubTeamOption & { is_general: boolean } => !!s && !s.is_general)
-        .map(({ id, name, color }) => ({ id, name, color }))
-        .sort((a, b) => a.name.localeCompare(b.name))
-      setSubTeamOptions(options)
-
-      // Default tiers: (1) primary_sub_team_id, if set AND the member still
-      // belongs to it on this team; (2) if not, and the member is on exactly
-      // ONE sub-team, default to that one — makes single-sub-team members
-      // default correctly without anyone ever touching "Set as Primary";
-      // (3) otherwise General. A dangling primary (member later removed from
-      // that sub-team) just falls through to tier 2/3 here at read time —
-      // no trigger or cleanup needed, since this recomputes on every visit.
-      const primaryId = (profileRes.data as { primary_sub_team_id: string | null } | null)?.primary_sub_team_id ?? null
-      const validPrimary = primaryId && options.some((o) => o.id === primaryId) ? primaryId : null
-      const defaultId = validPrimary ?? (options.length === 1 ? options[0].id : null)
-      setSelectedSubTeamId(defaultId)
+      const { data } = await supabase
+        .from('signins')
+        .select('location_id')
+        .eq('user_id', user.id)
+        .not('location_id', 'is', null)
+        .order('clock_in_at', { ascending: false })
+        .limit(1)
+        .maybeSingle()
+      if (!cancelled) setLastUsedLocation((data as { location_id: string | null } | null)?.location_id ?? null)
     })()
     return () => { cancelled = true }
   }, [currentTeamNumber])
@@ -129,17 +86,17 @@ export default function ClockIn() {
       return
     }
     if (!currentTeamNumber) { setError('No team selected.'); return }
+    if (locations.length > 0 && !selectedLocationId) { setError('Pick a location.'); return }
 
     setLoading(true)
     setError('')
 
     // The server checks the code (migration 190): students cannot read meeting
     // codes, and the database refuses a sign-in that did not come through here or
-    // the kiosk. sub_team_id is set once, here, and nowhere else (098's
-    // immutability trigger blocks any later change).
+    // the kiosk. The location is set once, here, and never changes (204).
     const { data, error: rpcErr } = await supabase.rpc('clock_in_with_code', {
       p_code: trimmed,
-      p_sub_team: selectedSubTeamId,
+      p_location: selectedLocationId,
     })
     setLoading(false)
     if (rpcErr) { setError(networkFailureText(rpcErr) ?? 'Could not clock in. Try again.'); return }
@@ -188,24 +145,23 @@ export default function ClockIn() {
       <View style={styles.container}>
         <Text style={styles.subtitle}>Enter the 6-digit code shown on screen.</Text>
 
-        {/* Hidden entirely when the member has no sub-team memberships on
-            this team — there is no real choice to offer, and the row would
-            just be a lone "General" chip nobody needs to tap. */}
-        {subTeamOptions.length > 0 && (
+        {/* No locations: no picker (sign-ins carry none). One: shown, chosen. */}
+        {locationsLoaded && locations.length === 1 && (
           <View style={{ marginBottom: theme.space.s24 }}>
-            <SectionLabel rule={false} style={styles.codeLabel}>Sub-Team (Optional)</SectionLabel>
+            <SectionLabel rule={false} style={styles.codeLabel}>Location</SectionLabel>
+            <Text testID="clock-in-location" style={styles.subtitle}>{locations[0].name}</Text>
+          </View>
+        )}
+        {locations.length > 1 && (
+          <View style={{ marginBottom: theme.space.s24 }}>
+            <SectionLabel rule={false} style={styles.codeLabel}>Location</SectionLabel>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-              <SubTeamChip
-                label="General"
-                active={selectedSubTeamId === null}
-                onPress={() => setSelectedSubTeamId(null)}
-              />
-              {subTeamOptions.map((o) => (
-                <SubTeamChip
-                  key={o.id}
-                  label={o.name}
-                  active={selectedSubTeamId === o.id}
-                  onPress={() => setSelectedSubTeamId(o.id)}
+              {locations.map((l) => (
+                <PickChip
+                  key={l.id}
+                  label={l.name}
+                  active={selectedLocationId === l.id}
+                  onPress={() => { setPickedLocation(l.id); setError('') }}
                 />
               ))}
             </View>
@@ -243,38 +199,6 @@ export default function ClockIn() {
         </Pressable>
       </View>
     </View>
-  )
-}
-
-// Local, not shared — matches RsvpChips' own Chip and the app's documented
-// per-surface convention for small selector chips rather than one imported
-// component. Never blue: an active pick is a neutral bordered-mono selection,
-// not a live/status signal.
-function SubTeamChip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
-  const [hovered, setHovered] = useState(false)
-  return (
-    <Pressable
-      onPress={onPress}
-      hitSlop={6}
-      style={({ pressed }) => ({
-        paddingVertical: 6, paddingHorizontal: 10,
-        borderWidth: 1, borderRadius: theme.radius.control, flexShrink: 0,
-        borderColor: (active || hovered
-          ? cv('var(--border-str)', BORDER_STR)
-          : BUTTON_EDGE) as any,
-        backgroundColor: ((active || hovered) ? BUTTON_FILL_ACTIVE : BUTTON_FILL) as any,
-        opacity: pressed ? 0.75 : 1,
-      })}
-      {...(IS_WEB ? { onMouseEnter: () => setHovered(true), onMouseLeave: () => setHovered(false) } : null)}
-    >
-      <Text style={{
-        fontFamily: MONO_LABEL, fontSize: 11, fontWeight: active ? '600' : '500',
-        letterSpacing: 0.5,
-        color: (active ? cv('var(--fg)', FG) : cv('var(--muted)', MUTED)) as any,
-      }}>
-        {label}
-      </Text>
-    </Pressable>
   )
 }
 
@@ -324,7 +248,8 @@ export function clockInErrorText(code: string | undefined, retryAfter?: number):
     }
     case 'adults_do_not_clock_in': return "Mentors and admins don't clock in. Attendance is for students."
     case 'read_only': return 'Your team is read-only right now.'
-    case 'bad_sub_team': return 'Pick a sub-team you are on.'
+    case 'location_required':
+    case 'bad_location': return locationErrorText(code) ?? 'Pick a location.'
     case 'not_signed_in': return 'Not signed in.'
     default: return 'Could not clock in. Try again.'
   }

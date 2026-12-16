@@ -6,7 +6,7 @@
 // (components/ui/AppUpdateNotice.tsx), which loads the current version.
 import { supabase } from './supabase'
 
-export const APP_BUILD = 2
+export const APP_BUILD = 3
 
 export const UPDATE_TEXT = 'Update AUTON: close and reopen the app'
 

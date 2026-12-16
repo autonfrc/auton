@@ -27,12 +27,13 @@ import {
 } from '../../../lib/useHours'
 import { DashCell, DashGrid, DataTable, PageContainer, Panel, SectionLabel, TABLE_NUM, TeamTabNav } from '../../../components/ui'
 import type { DataColumn } from '../../../components/ui'
-import { SubTeamDot } from '../../../components/ui/SubTeamDot'
-import { useSubTeamColors } from '../../../lib/subTeamColors'
+import { groupByLocation, NO_LOCATION } from '../../../lib/locations'
 import { useCachedCount } from '../../../lib/skeletonCache'
 import { kv } from '../../../lib/kv'
 import { cv } from '../../../lib/cv'
 
+// The breakdown row for approved hour adjustments (they have no location).
+const ADJUSTMENTS_KEY = '__adjustments'
 const IS_WEB = Platform.OS === 'web'
 const SANS     = theme.fonts.sans
 
@@ -386,13 +387,12 @@ function MemberView({
   const { signins, adjustments, openSession, seasonTotal, loading, reload } = useMySignins(userId, teamNumber)
   const { width } = useSsrSafeWindowDimensions()
   const wideLayout = IS_WEB && width >= 1024
-  const subTeamColors = useSubTeamColors(teamNumber)
   const [liveSeconds, setLiveSeconds] = useState(0)
   const [tlSkeletonCount] = useCachedCount(`tl:${userId ?? 'x'}:${teamNumber ?? 'x'}`, 4)
-  // null = "ALL" (no filter). 'general' = untagged signins + all approved
-  // adjustments (adjustments carry no sub_team_id, so they always land here —
-  // see the breakdown comment below). Anything else is a sub_team_id.
-  const [hoursFilter, setHoursFilter] = usePageState<string | null>('hours:filter', null, { persist: true })
+  // null = "ALL" (no filter). ADJUSTMENTS_KEY = approved adjustments (they
+  // have no location). Anything else is a location name as it was at sign-in
+  // ("No location" for none). Migration 204 replaced sub-teams here.
+  const [hoursFilter, setHoursFilter] = usePageState<string | null>('hours:locationFilter', null, { persist: true })
 
   useFocusEffect(useCallback(() => { reload() }, [reload]))
 
@@ -410,7 +410,6 @@ function MemberView({
     const signinItems: TimelineItem[] = signins
       .filter(s => (s.meetings as { season: number } | null)?.season === season)
       .map(s => {
-        const st = s.sub_teams as unknown as { id: string; name: string } | null
         return {
           type: 'signin' as const,
           id: s.id,
@@ -419,8 +418,7 @@ function MemberView({
           duration: s.clock_out_at ? computeHours(s.clock_in_at, s.clock_out_at) : null,
           isOpen: !s.clock_out_at,
           autoClosed: !!s.clock_out_at && s.auto_closed,
-          subTeamId: st?.id ?? null,
-          subTeamName: st?.name ?? null,
+          locationName: s.location_name ?? null,
         }
       })
     const adjItems: TimelineItem[] = adjustments.map(a => ({
@@ -434,31 +432,26 @@ function MemberView({
     )
   }, [signins, adjustments, season])
 
-  // ── Sub-team breakdown ──────────────────────────────────────────────────
+  // ── Location breakdown (migration 204) ──────────────────────────────────
   // Same inputs and the same math as seasonTotal (closed signins + approved
-  // adjustments this season) — this is a grouping layer over that total, not
-  // a second computation of it. Adjustments carry no sub_team_id, so by
-  // design every approved adjustment lands under "General" alongside any
-  // untagged signin, and the groups' hours always sum back to seasonTotal.
+  // adjustments this season), grouped by the location's name at sign-in.
+  // Adjustments have no location, so they are their own row and the groups
+  // always sum back to seasonTotal.
   const breakdown = useMemo(() => {
-    const groups = new Map<string, { label: string; color: string | null; hours: number }>()
-    const bump = (key: string, label: string, color: string | null, hrs: number) => {
-      const cur = groups.get(key) ?? { label, color, hours: 0 }
+    const groups = new Map<string, { label: string; hours: number }>()
+    const bump = (key: string, label: string, hrs: number) => {
+      const cur = groups.get(key) ?? { label, hours: 0 }
       cur.hours += hrs
       groups.set(key, cur)
     }
-    for (const s of signins) {
-      if (!s.clock_out_at) continue
-      if ((s.meetings as { season: number } | null)?.season !== season) continue
-      const hrs = computeHours(s.clock_in_at, s.clock_out_at)
-      const st = s.sub_teams as unknown as { id: string; name: string; color: string | null } | null
-      if (st) bump(st.id, st.name, st.color, hrs)
-      else bump('general', 'General', null, hrs)
+    const seasonClosed = signins.filter(s => s.clock_out_at && (s.meetings as { season: number } | null)?.season === season)
+    for (const [name, rows] of groupByLocation(seasonClosed)) {
+      for (const s of rows) bump(name, name, computeHours(s.clock_in_at, s.clock_out_at!))
     }
     const approvedMinutes = adjustments
       .filter(a => a.status === 'approved')
       .reduce((sum, a) => sum + a.minutes, 0)
-    if (approvedMinutes !== 0) bump('general', 'General', null, approvedMinutes / 60)
+    if (approvedMinutes !== 0) bump(ADJUSTMENTS_KEY, 'Adjustments', approvedMinutes / 60)
     return Array.from(groups.entries())
       .map(([key, v]) => ({ key, ...v }))
       .sort((a, b) => b.hours - a.hours)
@@ -469,8 +462,8 @@ function MemberView({
   const filteredTimeline = useMemo(() => {
     if (hoursFilter === null) return timeline
     return timeline.filter(item => {
-      if (item.type === 'adjustment') return hoursFilter === 'general'
-      return (item.subTeamId ?? 'general') === hoursFilter
+      if (item.type === 'adjustment') return hoursFilter === ADJUSTMENTS_KEY
+      return ((item.locationName ?? '').trim() || NO_LOCATION) === hoursFilter
     })
   }, [timeline, hoursFilter])
 
@@ -479,7 +472,7 @@ function MemberView({
   const downloadCsv = () => {
     if (!IS_WEB || typeof document === 'undefined') return
     const rows = [
-      'meeting_title,date,season,clock_in,clock_out,hours,time,auto_signed_out',
+      'meeting_title,date,season,location,clock_in,clock_out,hours,time,auto_signed_out',
       ...signins
         .filter(s => s.clock_out_at && (s.meetings as { season?: number } | null)?.season === season)
         .map(s => {
@@ -492,7 +485,7 @@ function MemberView({
           const time  = h === null ? '' : formatHours(h)
           // auto_signed_out: End Meeting, the end-time close or Sign Out Everyone
           // closed it, not the student (signins.auto_closed).
-          return `${csvCell(title)},${date},${season},${cIn},${cOut},${hrs},${time},${s.auto_closed ? 'yes' : 'no'}`
+          return `${csvCell(title)},${date},${season},${csvCell(s.location_name ?? '')},${cIn},${cOut},${hrs},${time},${s.auto_closed ? 'yes' : 'no'}`
         }),
     ]
     saveTextFile(`my-hours-team${teamNumber ?? 'x'}-${season}.csv`, rows.join('\n') + '\n')
@@ -502,12 +495,9 @@ function MemberView({
 
   const breakdownTotal = breakdown.reduce((n, g) => n + g.hours, 0)
   const breakdownColumns: DataColumn<typeof breakdown[number]>[] = [
-    { key: 'name', label: 'SUB-TEAM', track: 'minmax(160px, 1fr)', phone: 'title',
+    { key: 'name', label: 'LOCATION', track: 'minmax(160px, 1fr)', phone: 'title',
       render: (g) => (
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <SubTeamDot color={g.key === 'general' ? null : (subTeamColors[g.key] ?? g.color)} />
-          <Text numberOfLines={2} style={{ flexShrink: 1, fontFamily: SANS, fontSize: 15, fontWeight: hoursFilter === g.key ? '700' : '600', color: cv('var(--fg)', FG) as any }}>{g.label}</Text>
-        </View>
+        <Text numberOfLines={2} style={{ flexShrink: 1, fontFamily: SANS, fontSize: 15, fontWeight: hoursFilter === g.key ? '700' : '600', color: cv('var(--fg)', FG) as any }}>{g.label}</Text>
       ) },
     { key: 'share', label: 'SHARE', track: '100px', numeric: true,
       render: (g) => <Text style={{ ...CELL_MONO, ...TABLE_NUM }}>{breakdownTotal > 0 ? `${Math.round((g.hours / breakdownTotal) * 100)}%` : '—'}</Text> },
@@ -525,8 +515,8 @@ function MemberView({
       ) },
     { key: 'kind', label: 'TYPE', track: '130px',
       render: (t) => <Text style={CELL_MONO}>{t.type === 'signin' ? 'MEETING' : t.adjustment.kind === 'admin_adjustment' ? 'ADJUSTED' : 'REQUESTED'}</Text> },
-    { key: 'sub', label: 'SUB-TEAM', track: '180px',
-      render: (t) => <Text numberOfLines={1} style={CELL_MONO}>{t.type === 'signin' ? (t.subTeamName ?? 'General').toUpperCase() : '—'}</Text> },
+    { key: 'loc', label: 'LOCATION', track: '180px',
+      render: (t) => <Text numberOfLines={1} style={CELL_MONO}>{t.type === 'signin' ? (t.locationName ?? '—').toUpperCase() : '—'}</Text> },
     { key: 'hours', label: 'HOURS', track: '130px', numeric: true, phone: 'badge',
       render: (t) => t.type === 'signin'
         ? <Text style={{ ...CELL_MONO, ...TABLE_NUM, fontWeight: '700', color: cv('var(--fg)', FG) as any }}>{t.duration !== null ? formatHours(t.duration) : '—'}</Text>
@@ -537,7 +527,7 @@ function MemberView({
 
   return (
     <PageContainer>
-      {/* Readout and the sub-team breakdown: side by side from 1024px
+      {/* Readout and the location breakdown: side by side from 1024px
           (dashboard rule), stacked below. */}
       <DashGrid>
       <DashCell span={wideLayout ? 4 : 12}>
@@ -567,7 +557,7 @@ function MemberView({
       </Panel>
       </DashCell>
 
-      {/* Sub-team breakdown — doubles as the filter: click a row to narrow the
+      {/* Location breakdown — doubles as the filter: click a row to narrow the
           Timeline below to that group, click it again to clear back to ALL. */}
       {/* Always shown (owner, 2026-11-19): a placeholder while loading, an
           empty state before the first hours. */}
@@ -581,7 +571,7 @@ function MemberView({
             empty={
               <View style={{ padding: 16 }} testID="hours-breakdown-empty">
                 <Text style={{ fontFamily: SANS, fontSize: 14, lineHeight: 20, color: cv('var(--muted)', MUTED) as any }}>
-                  No hours yet. Sign in at a meeting and your hours show up here, split by sub-team.
+                  No hours yet. Sign in at a meeting and your hours show up here, split by location.
                 </Text>
               </View>
             }
@@ -782,7 +772,7 @@ function TimelineRow({
             {item.title}
           </Text>
           <Text style={{ fontFamily: MONO_LABEL, fontSize: 11, letterSpacing: 0.4, color: cv('var(--muted)', MUTED) as any, marginTop: 2 }}>
-            {date}{item.subTeamName ? ` · ${item.subTeamName}` : ''}
+            {date}{item.locationName ? ` · ${item.locationName}` : ''}
           </Text>
         </View>
         {item.isOpen ? (

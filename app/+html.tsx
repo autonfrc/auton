@@ -289,12 +289,17 @@ html.wscroll #root{height:auto;min-height:100vh;min-height:100dvh;overflow-x:cli
    may sit under the rounded corners, the home indicator or (landscape) the
    notch. --sab is the bottom inset while the keyboard is closed and 0 while
    it is open (the keyboard already covers that strip). Every bottom-pinned
-   bar uses it: the chat screen (composer), the phone drawer's footer, the
-   sidebar; dialogs read env() themselves (ModalSheet). */
+   bar uses it: the chat composer bar (its background runs into the inset,
+   the input sits above it), the phone drawer's footer, the sidebar, dialogs.
+   Keyboard open on a screen that fills the window (chat): the app follows the
+   visual viewport (--vvt/--vvh from lib/safeArea.ts), so the header stays at
+   the top of what is visible, the composer sits on the keyboard and only the
+   message list shrinks; the page itself never scrolls. */
 :root{--sab:env(safe-area-inset-bottom,0px)}
 html.kb-open{--sab:0px}
 #root{box-sizing:border-box;padding-left:env(safe-area-inset-left,0px);padding-right:env(safe-area-inset-right,0px)}
-html.wscroll [data-ws-fill]{padding-bottom:var(--sab)!important}
+html.wscroll.ws-fillpage.kb-open #root{position:fixed!important;left:0;right:0;top:var(--vvt,0px);height:var(--vvh,100dvh)!important;min-height:0!important;overflow:hidden}
+html.wscroll.ws-fillpage.kb-open [data-ws-fill]{height:calc(var(--vvh,100dvh) - var(--ws-fill-off,0px))!important}
 /* The active page's ancestors (the shell and the Stack's absolutely
    positioned screen containers) grow with the page instead of being pinned to
    the window height. Inactive screens are display:none, so never affected. */

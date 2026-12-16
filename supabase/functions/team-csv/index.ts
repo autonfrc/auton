@@ -60,7 +60,7 @@ Deno.serve(withCors(async (req) => {
   const { data: meetings, error: mErr } = await meetingsQuery
   if (mErr) return json({ error: clientError(mErr, 'Could not build the export. Try again.', 'team-csv') }, 500)
   if (!meetings || meetings.length === 0) {
-    return csvResponse('display_name,meeting_title,date,season,clock_in,clock_out,hours,time,auto_signed_out\n', teamNumber, season)
+    return csvResponse('display_name,meeting_title,date,season,location,clock_in,clock_out,hours,time,auto_signed_out\n', teamNumber, season)
   }
 
   const meetingIds = meetings.map((m) => m.id)
@@ -70,14 +70,14 @@ Deno.serve(withCors(async (req) => {
     .from('signins')
     // signins has two keys to profiles (user_id, adjusted_by): pin the join to
     // user_id, or PostgREST rejects it as ambiguous (PGRST201).
-    .select('meeting_id, user_id, clock_in_at, clock_out_at, auto_closed, profiles!user_id(display_name)')
+    .select('meeting_id, user_id, clock_in_at, clock_out_at, auto_closed, location_name, profiles!user_id(display_name)')
     .in('meeting_id', meetingIds)
     .order('clock_in_at')
 
   if (sErr) return json({ error: clientError(sErr, 'Could not build the export. Try again.', 'team-csv') }, 500)
 
   const rows = [
-    'display_name,meeting_title,date,season,clock_in,clock_out,hours,time,auto_signed_out',
+    'display_name,meeting_title,date,season,location,clock_in,clock_out,hours,time,auto_signed_out',
   ]
 
   for (const s of signins ?? []) {
@@ -87,6 +87,8 @@ Deno.serve(withCors(async (req) => {
     const title = csvEscape(meeting?.title ?? '')
     const date = meeting ? new Date(meeting.starts_at).toISOString().slice(0, 10) : ''
     const seasonVal = meeting?.season ?? ''
+    // location: its name when the sign-in was made (migration 204); empty for none.
+    const location = csvEscape((s as { location_name?: string | null }).location_name ?? '')
     const clockIn = s.clock_in_at ? new Date(s.clock_in_at).toISOString() : ''
     const clockOut = s.clock_out_at ? new Date(s.clock_out_at).toISOString() : ''
     const hours = s.clock_in_at && s.clock_out_at
@@ -99,7 +101,7 @@ Deno.serve(withCors(async (req) => {
     // auto_signed_out: End Meeting, the end-time close or Sign Out Everyone
     // closed it, not the student (signins.auto_closed).
     const auto = s.clock_out_at ? (s.auto_closed ? 'yes' : 'no') : ''
-    rows.push(`${name},${title},${date},${seasonVal},${clockIn},${clockOut},${hours},${time},${auto}`)
+    rows.push(`${name},${title},${date},${seasonVal},${location},${clockIn},${clockOut},${hours},${time},${auto}`)
   }
 
   return csvResponse(rows.join('\n') + '\n', teamNumber, season)

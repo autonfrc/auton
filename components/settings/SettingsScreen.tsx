@@ -29,6 +29,7 @@ import { router, usePathname } from 'expo-router'
 import { PageTitle } from '../ui/PageTitle'
 import { OnOffTrack, SettingsChip, SettingsRow } from '../ui/SettingsRow'
 import { FeatureControls } from './FeatureControls'
+import { LocationsPanel } from './LocationsPanel'
 import { useTeamModules } from '../../lib/teamModules'
 import { READABLE_WIDTH, titleInset } from '../../lib/pageHeader'
 import { supabase } from '../../lib/supabase'
@@ -341,7 +342,7 @@ const SECTION_DEFS: { key: SectionKey; label: string; short: string; description
   { key: 'profile',       label: 'Profile',            short: 'How you appear to your team.',          description: 'How you appear to your team.' },
   { key: 'account',       label: 'Account & Security', short: 'Your sign-in. It stays yours.',         description: 'Your sign-in. It stays yours if you change teams or schools.' },
   { key: 'notifications', label: 'Notifications',      short: 'Which emails AUTON sends you.',         description: 'Which emails AUTON sends you.' },
-  { key: 'attendance',    label: 'Attendance',         short: 'Your kiosk PIN and sign-in.',             description: "Your attendance PIN for the team's sign-in kiosk." },
+  { key: 'attendance',    label: 'Hours & Attendance', short: 'Locations, kiosk PIN and sign-in.',      description: "Where your team signs in, and the attendance PIN for the team's sign-in kiosk." },
   { key: 'team',          label: 'Team',               short: 'Your role and the team.',               description: 'Your role and how the team is run.' },
   { key: 'features',      label: 'Features',           short: 'Turn parts of AUTON on or off.',        description: "Turn off the parts of AUTON your team doesn't use." },
   { key: 'safety',        label: 'Safety',             short: 'Alerts, contacts and where to get help.', description: 'Who is alerted when AUTON flags a message, and where to get help.' },
@@ -1023,7 +1024,9 @@ export default function Settings() {
   // Who sees a section matches who saw its items before (docs/settings-redesign.md).
   const sections = SECTION_DEFS.filter((d) => {
     switch (d.key) {
-      case 'attendance': return !!currentTeamNumber && (isTeamAdminOfCurrentTeam || settingsAccess.isStudent)
+      // Mentors see it for Locations (owner, 2026-12-16), which live under Hours.
+      case 'attendance': return !!currentTeamNumber
+        && (isTeamAdminOfCurrentTeam || settingsAccess.isStudent || (settingsAccess.isAdult && settingsModules.isOn('hours')))
       case 'team': return teamLoading || activeTeams.length > 0
       case 'team-data': return isTeamAdminOfCurrentTeam
       case 'features': return isTeamAdminOfCurrentTeam && !!currentTeamNumber
@@ -1194,6 +1197,7 @@ export default function Settings() {
       )
       case 'attendance': return (
         <View style={{ gap: 12 }}>
+          {settingsAccess.isAdult && !!currentTeamNumber && settingsModules.isOn('hours') && <LocationsPanel teamNumber={currentTeamNumber} />}
           {isTeamAdminOfCurrentTeam && !!currentTeamNumber && <KioskPinSettingPanel teamNumber={currentTeamNumber} />}
           {settingsAccess.isStudent && !!currentTeamNumber && <AttendancePinPanel teamNumber={currentTeamNumber} />}
         </View>

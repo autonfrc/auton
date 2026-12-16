@@ -229,7 +229,7 @@ export default function Kiosk() {
       case 'pin_not_set':
         // A14: a kiosk a student started always asks for PINs, whatever the
         // team setting, so say "this kiosk", and name the exact place to set one.
-        setError('This kiosk asks for an attendance PIN, and you have not set one yet. On your own phone, open Settings > Attendance and set a 4-digit PIN, then try again. You can also sign in with the meeting code.')
+        setError('This kiosk asks for an attendance PIN, and you have not set one yet. On your own phone, open Settings > Hours & Attendance and set a 4-digit PIN, then try again. You can also sign in with the meeting code.')
         return
       case 'not_member':
         setError('This name is not on the team any more.')
@@ -314,7 +314,7 @@ export default function Kiosk() {
           <View style={{ gap: 8 }}>
             <Text style={{ fontFamily: MONO_LABEL, fontSize: 11, letterSpacing: 0.5, color: cv('var(--muted)', MUTED) as any }}>ATTENDANCE PIN</Text>
             <Text style={{ fontFamily: SANS, fontSize: 13, lineHeight: 18, color: cv('var(--muted)', MUTED) as any }}>
-              {'No PIN yet? Set one on your own phone in Settings > Attendance.'}
+              {'No PIN yet? Set one on your own phone in Settings > Hours & Attendance.'}
             </Text>
             <TextInput
               value={pin}
@@ -426,6 +426,11 @@ export default function Kiosk() {
           {!!info?.meeting_title && (
             <Text numberOfLines={1} style={{ fontFamily: SANS, fontSize: 17, fontWeight: '600', color: cv('var(--fg)', FG) as any, marginTop: 2 }}>
               {info.meeting_title}
+            </Text>
+          )}
+          {!!info?.location_name && (
+            <Text testID="kiosk-location" numberOfLines={1} style={{ fontFamily: SANS, fontSize: 14, color: cv('var(--muted)', MUTED) as any, marginTop: 2 }}>
+              {info.location_name}
             </Text>
           )}
         </View>

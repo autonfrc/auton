@@ -132,7 +132,7 @@ end $$;
 CREATE FUNCTION public.app_min_build() RETURNS integer
     LANGUAGE sql IMMUTABLE
     SET search_path TO ''
-    AS $$ select 2 $$;
+    AS $$ select 3 $$;
 
 CREATE FUNCTION public.apply_signup_membership(p_user uuid, p_team integer, p_role public.team_role, p_via text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
@@ -942,7 +942,7 @@ begin
   return new;
 end $$;
 
-CREATE FUNCTION public.clock_in_with_code(p_code text, p_sub_team uuid DEFAULT NULL::uuid) RETURNS jsonb
+CREATE FUNCTION public.clock_in_with_code(p_code text, p_location uuid DEFAULT NULL::uuid) RETURNS jsonb
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO ''
     AS $_$
@@ -954,6 +954,7 @@ declare
   v_fails   integer;
   v_start   timestamptz;
   v_id      uuid;
+  v_choice  text;
 begin
   if v_uid is null then
     return jsonb_build_object('ok', false, 'error', 'not_signed_in');
@@ -1001,13 +1002,13 @@ begin
     return jsonb_build_object('ok', false, 'error', 'already_in', 'meeting_id', v_meeting);
   end if;
 
-  if p_sub_team is not null and not exists (
-       select 1 from public.sub_teams where id = p_sub_team and team_number = v_team) then
-    return jsonb_build_object('ok', false, 'error', 'bad_sub_team');
+  v_choice := public.location_choice(v_team, p_location);
+  if v_choice <> 'ok' then
+    return jsonb_build_object('ok', false, 'error', v_choice);
   end if;
 
-  insert into public.signins (meeting_id, user_id, sub_team_id, clock_in_at, source)
-  values (v_meeting, v_uid, p_sub_team, now(), 'code')
+  insert into public.signins (meeting_id, user_id, location_id, clock_in_at, source)
+  values (v_meeting, v_uid, p_location, now(), 'code')
   returning id into v_id;
   delete from public.clock_in_attempts where user_id = v_uid;
   return jsonb_build_object('ok', true, 'meeting_id', v_meeting, 'signin_id', v_id);
@@ -1903,15 +1904,35 @@ CREATE FUNCTION public.kiosk_info(p_token text) RETURNS jsonb
     SET search_path TO ''
     AS $$
 declare
-  k record;
+  k      record;
+  v_loc  text;
 begin
   select * into k from public.kiosk_lookup(p_token);
   if k.state = 'invalid' then
     return jsonb_build_object('ok', false, 'state', 'invalid');
   end if;
+  select l.name into v_loc
+    from public.kiosk_sessions s join public.team_locations l on l.id = s.location_id
+   where s.id = k.kiosk_id;
   return jsonb_build_object('ok', true, 'state', k.state, 'team_number', k.team_number,
                             'meeting_title', k.meeting_title, 'opens_at', k.opens_at,
-                            'closes_at', k.closes_at, 'require_pin', k.require_pin);
+                            'closes_at', k.closes_at, 'require_pin', k.require_pin,
+                            'location_name', v_loc);
+end $$;
+
+CREATE FUNCTION public.kiosk_location_check() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+begin
+  if tg_op = 'UPDATE' and new.location_id is not null and new.location_id is distinct from old.location_id then
+    raise exception 'AUTON_LOCATIONS: a kiosk keeps its location' using errcode = 'P0001';
+  end if;
+  if new.location_id is not null and not exists (
+       select 1 from public.team_locations l where l.id = new.location_id and l.team_number = new.team_number) then
+    raise exception 'AUTON_LOCATIONS: that location is not on this team' using errcode = 'P0001';
+  end if;
+  return new;
 end $$;
 
 CREATE FUNCTION public.kiosk_lookup(p_token text, OUT kiosk_id uuid, OUT team_number integer, OUT meeting_id uuid, OUT state text, OUT opens_at timestamp with time zone, OUT closes_at timestamp with time zone, OUT meeting_title text, OUT require_pin boolean) RETURNS record
@@ -2050,7 +2071,7 @@ declare
   k       record;
   v_pin   record;
   v_open  record;
-  v_sub   uuid;
+  v_loc   uuid;
   v_fails integer;
   v_first text;
 begin
@@ -2106,14 +2127,10 @@ begin
     if found then
       return jsonb_build_object('ok', false, 'error', 'already_in', 'signed_in', true);
     end if;
-    select pr.primary_sub_team_id into v_sub
-      from public.profiles pr
-      join public.sub_team_members stm on stm.sub_team_id = pr.primary_sub_team_id and stm.user_id = pr.id
-      join public.sub_teams st on st.id = stm.sub_team_id and st.team_number = k.team_number
-     where pr.id = p_user;
+    select s.location_id into v_loc from public.kiosk_sessions s where s.id = k.kiosk_id;
     begin
-      insert into public.signins (meeting_id, user_id, sub_team_id, source, kiosk_session_id)
-      values (k.meeting_id, p_user, v_sub, 'kiosk', k.kiosk_id);
+      insert into public.signins (meeting_id, user_id, location_id, source, kiosk_session_id)
+      values (k.meeting_id, p_user, v_loc, 'kiosk', k.kiosk_id);
     exception when unique_violation then
       return jsonb_build_object('ok', false, 'error', 'already_in', 'signed_in', true);
     end;
@@ -2130,18 +2147,19 @@ begin
                             'minutes', floor(extract(epoch from (now() - v_open.clock_in_at)) / 60));
 end $_$;
 
-CREATE FUNCTION public.kiosk_start(p_meeting uuid) RETURNS jsonb
+CREATE FUNCTION public.kiosk_start(p_meeting uuid, p_location uuid DEFAULT NULL::uuid) RETURNS jsonb
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO ''
     AS $$
 declare
-  v_uid   uuid := auth.uid();
-  v       record;
-  v_open  timestamptz;
-  v_close timestamptz;
-  v_token text;
-  v_id    uuid;
-  v_pin   boolean;
+  v_uid    uuid := auth.uid();
+  v        record;
+  v_open   timestamptz;
+  v_close  timestamptz;
+  v_token  text;
+  v_id     uuid;
+  v_pin    boolean;
+  v_choice text;
 begin
   if v_uid is null then
     return jsonb_build_object('ok', false, 'error', 'not_signed_in');
@@ -2167,14 +2185,19 @@ begin
   if (select count(*) from public.kiosk_sessions k where k.meeting_id = p_meeting and k.ended_at is null) >= 5 then
     return jsonb_build_object('ok', false, 'error', 'too_many');
   end if;
+  v_choice := public.location_choice(v.team_number, p_location);
+  if v_choice <> 'ok' then
+    return jsonb_build_object('ok', false, 'error', v_choice);
+  end if;
   v_pin := not public.is_team_adult(v.team_number);
   v_token := encode(extensions.gen_random_bytes(32), 'hex');
-  insert into public.kiosk_sessions (team_number, meeting_id, started_by, token_hash, require_pin)
-  values (v.team_number, p_meeting, v_uid, encode(extensions.digest(v_token, 'sha256'), 'hex'), v_pin)
+  insert into public.kiosk_sessions (team_number, meeting_id, started_by, token_hash, require_pin, location_id)
+  values (v.team_number, p_meeting, v_uid, encode(extensions.digest(v_token, 'sha256'), 'hex'), v_pin, p_location)
   returning id into v_id;
   insert into public.audit_log (actor_id, action, subject_type, subject_id, detail)
   values (v_uid, 'kiosk_start', 'meeting', p_meeting::text,
-          jsonb_build_object('team_number', v.team_number, 'kiosk_session_id', v_id, 'require_pin', v_pin));
+          jsonb_build_object('team_number', v.team_number, 'kiosk_session_id', v_id, 'require_pin', v_pin,
+                             'location_id', p_location));
   return jsonb_build_object('ok', true, 'token', v_token, 'kiosk_id', v_id,
                             'opens_at', v_open, 'closes_at', v_close, 'require_pin', v_pin);
 end $$;
@@ -2200,6 +2223,22 @@ CREATE FUNCTION public.kiosk_window(p_starts timestamp with time zone, p_started
     AS $$
   select least(p_starts, coalesce(p_started, p_starts)) - interval '30 minutes',
          coalesce(p_ends + interval '2 hours', p_starts + interval '12 hours')
+$$;
+
+CREATE FUNCTION public.location_choice(p_team integer, p_location uuid) RETURNS text
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+  select case
+    when p_location is null then
+      case when exists (select 1 from public.team_locations l
+                         where l.team_number = p_team and l.archived_at is null)
+           then 'location_required' else 'ok' end
+    when exists (select 1 from public.team_locations l
+                  where l.id = p_location and l.team_number = p_team and l.archived_at is null)
+      then 'ok'
+    else 'bad_location'
+  end
 $$;
 
 CREATE FUNCTION public.lock_decided_hour_adjustment() RETURNS trigger
@@ -3355,6 +3394,8 @@ begin
     new.kiosk_session_id := null;
     new.clock_out_source := null;
     new.clock_out_kiosk_session_id := null;
+    new.location_id := null;
+    new.location_name := null;
     return new;
   end if;
   if new.meeting_id       is distinct from old.meeting_id       or
@@ -3364,8 +3405,10 @@ begin
      new.sub_team_id      is distinct from old.sub_team_id      or
      new.adjusted_by      is distinct from old.adjusted_by      or
      new.source           is distinct from old.source           or
-     new.kiosk_session_id is distinct from old.kiosk_session_id then
-    raise exception 'signin columns meeting_id, user_id, clock_in_at, auto_closed, sub_team_id, adjusted_by and source are immutable'
+     new.kiosk_session_id is distinct from old.kiosk_session_id or
+     new.location_id      is distinct from old.location_id      or
+     new.location_name    is distinct from old.location_name    then
+    raise exception 'signin columns meeting_id, user_id, clock_in_at, auto_closed, sub_team_id, adjusted_by, source and location are immutable'
       using errcode = 'P0001';
   end if;
   if old.clock_out_at is not null then
@@ -4667,6 +4710,33 @@ begin
   return new;
 end $$;
 
+CREATE FUNCTION public.signin_location_fill() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+declare
+  v_name text;
+begin
+  if tg_op = 'UPDATE' and new.location_id is not distinct from old.location_id then
+    return new;
+  end if;
+  if new.location_id is null then
+    if tg_op = 'UPDATE' then
+      new.location_name := old.location_name;
+    end if;
+    return new;
+  end if;
+  select l.name into v_name
+    from public.team_locations l
+    join public.meetings m on m.team_number = l.team_number
+   where l.id = new.location_id and m.id = new.meeting_id;
+  if not found then
+    raise exception 'AUTON_LOCATIONS: that location is not on this team' using errcode = 'P0001';
+  end if;
+  new.location_name := v_name;
+  return new;
+end $$;
+
 CREATE FUNCTION public.student_notices_on_raw(p_team integer, p_user uuid) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO ''
@@ -4846,6 +4916,25 @@ CREATE FUNCTION public.team_is_read_only(p_team integer) RETURNS boolean
     AS $$
   select exists (select 1 from public.teams where team_number = p_team and status = 'orphaned'::public.team_status)
 $$;
+
+CREATE FUNCTION public.team_locations_limit() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+begin
+  if new.archived_at is not null then
+    return new;
+  end if;
+  if tg_op = 'UPDATE' and old.archived_at is null then
+    return new;
+  end if;
+  perform 1 from public.teams t where t.team_number = new.team_number for update;
+  if (select count(*) from public.team_locations l
+       where l.team_number = new.team_number and l.archived_at is null and l.id <> new.id) >= 30 then
+    raise exception 'AUTON_LOCATIONS: a team can have at most 30 locations' using errcode = 'P0001';
+  end if;
+  return new;
+end $$;
 
 CREATE FUNCTION public.team_member_role_model_perms() RETURNS trigger
     LANGUAGE plpgsql
@@ -5946,6 +6035,7 @@ CREATE TABLE public.kiosk_sessions (
     search_window_start timestamp with time zone,
     search_count integer DEFAULT 0 NOT NULL,
     require_pin boolean DEFAULT false NOT NULL,
+    location_id uuid,
     CONSTRAINT kiosk_sessions_ended_pair CHECK (((ended_at IS NULL) = (ended_reason IS NULL))),
     CONSTRAINT kiosk_sessions_ended_reason_check CHECK ((ended_reason = ANY (ARRAY['exit'::text, 'stopped'::text, 'expired'::text])))
 );
@@ -6468,8 +6558,11 @@ CREATE TABLE public.signins (
     kiosk_session_id uuid,
     clock_out_source text,
     clock_out_kiosk_session_id uuid,
+    location_id uuid,
+    location_name text,
     CONSTRAINT signins_clock_out_source_check CHECK ((clock_out_source = ANY (ARRAY['self'::text, 'kiosk'::text, 'meeting_end'::text, 'sign_out_all'::text]))),
     CONSTRAINT signins_kiosk_id_pair CHECK (((kiosk_session_id IS NULL) OR (source = 'kiosk'::text))),
+    CONSTRAINT signins_location_name_len CHECK (((location_name IS NULL) OR (char_length(location_name) <= 60))),
     CONSTRAINT signins_out_kiosk_id_pair CHECK (((clock_out_kiosk_session_id IS NULL) OR (clock_out_source = 'kiosk'::text))),
     CONSTRAINT signins_source_check CHECK ((source = ANY (ARRAY['code'::text, 'kiosk'::text])))
 );
@@ -6580,6 +6673,18 @@ CREATE TABLE public.team_files (
     title text,
     CONSTRAINT team_files_filename_len CHECK ((length(filename) <= 300)),
     CONSTRAINT team_files_title_len CHECK ((length(title) <= 300))
+);
+
+CREATE TABLE public.team_locations (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    team_number integer NOT NULL,
+    name text NOT NULL,
+    sort integer DEFAULT 0 NOT NULL,
+    archived_at timestamp with time zone,
+    created_by uuid DEFAULT auth.uid(),
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT team_locations_name_len CHECK ((((char_length(name) >= 1) AND (char_length(name) <= 60)) AND (btrim(name) <> ''::text))),
+    CONSTRAINT team_locations_sort_range CHECK (((sort >= 0) AND (sort <= 10000)))
 );
 
 CREATE TABLE public.team_members (
@@ -7061,6 +7166,9 @@ ALTER TABLE ONLY public.team_files
 ALTER TABLE ONLY public.team_files
     ADD CONSTRAINT team_files_storage_path_key UNIQUE (storage_path);
 
+ALTER TABLE ONLY public.team_locations
+    ADD CONSTRAINT team_locations_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY public.team_members
     ADD CONSTRAINT team_members_pkey PRIMARY KEY (team_number, user_id);
 
@@ -7244,6 +7352,8 @@ CREATE INDEX scouting_entries_scout_id ON public.scouting_entries USING btree (s
 
 CREATE INDEX season_archive_team_archived_idx ON public.season_archive USING btree (team_number, archived_at DESC);
 
+CREATE INDEX signins_location ON public.signins USING btree (location_id) WHERE (location_id IS NOT NULL);
+
 CREATE UNIQUE INDEX signins_one_open_session ON public.signins USING btree (meeting_id, user_id) WHERE (clock_out_at IS NULL);
 
 CREATE INDEX signins_sub_team_id_idx ON public.signins USING btree (sub_team_id);
@@ -7261,6 +7371,10 @@ CREATE INDEX sub_teams_team_number_idx ON public.sub_teams USING btree (team_num
 CREATE INDEX task_comments_task_id_idx ON public.task_comments USING btree (task_id);
 
 CREATE INDEX team_exports_team_idx ON public.team_exports USING btree (team_number, created_at DESC);
+
+CREATE UNIQUE INDEX team_locations_active_name ON public.team_locations USING btree (team_number, lower(btrim(name))) WHERE (archived_at IS NULL);
+
+CREATE INDEX team_locations_team ON public.team_locations USING btree (team_number, sort);
 
 CREATE INDEX team_members_mentor_offered_by ON public.team_members USING btree (mentor_offered_by) WHERE (mentor_offered_by IS NOT NULL);
 
@@ -7376,6 +7490,8 @@ CREATE TRIGGER a00_current_member BEFORE INSERT OR DELETE OR UPDATE ON public.ta
 
 CREATE TRIGGER a00_current_member BEFORE INSERT OR DELETE OR UPDATE ON public.team_files FOR EACH ROW EXECUTE FUNCTION public.guard_current_member();
 
+CREATE TRIGGER a00_current_member BEFORE INSERT OR DELETE OR UPDATE ON public.team_locations FOR EACH ROW EXECUTE FUNCTION public.guard_current_member();
+
 CREATE TRIGGER a00_current_member BEFORE INSERT OR DELETE OR UPDATE ON public.team_modules FOR EACH ROW EXECUTE FUNCTION public.guard_current_member();
 
 CREATE TRIGGER a00_current_member BEFORE INSERT OR DELETE OR UPDATE ON public.team_strategic_notes FOR EACH ROW EXECUTE FUNCTION public.guard_current_member();
@@ -7459,6 +7575,8 @@ CREATE TRIGGER a0_client_columns BEFORE UPDATE ON public.signins FOR EACH ROW EX
 CREATE TRIGGER a0_client_columns BEFORE UPDATE ON public.sub_team_links FOR EACH ROW EXECUTE FUNCTION public.enforce_client_columns('url', 'label');
 
 CREATE TRIGGER a0_client_columns BEFORE UPDATE ON public.sub_teams FOR EACH ROW EXECUTE FUNCTION public.enforce_client_columns('name', 'color');
+
+CREATE TRIGGER a0_client_columns BEFORE UPDATE ON public.team_locations FOR EACH ROW EXECUTE FUNCTION public.enforce_client_columns('name', 'sort', 'archived_at');
 
 CREATE TRIGGER a0_client_columns BEFORE UPDATE ON public.team_strategic_notes FOR EACH ROW EXECUTE FUNCTION public.enforce_client_columns('strength', 'weakness', 'issues', 'compatibility', 'notes', 'custom_answers', 'updated_by', 'updated_at');
 
@@ -7551,6 +7669,8 @@ CREATE TRIGGER a1_module_off BEFORE INSERT ON public.signins FOR EACH ROW EXECUT
 CREATE TRIGGER a1_module_off BEFORE INSERT ON public.task_comments FOR EACH ROW EXECUTE FUNCTION public.refuse_when_module_off('task', 'projects');
 
 CREATE TRIGGER a1_module_off BEFORE INSERT ON public.team_files FOR EACH ROW EXECUTE FUNCTION public.refuse_when_module_off('team_file');
+
+CREATE TRIGGER a1_module_off BEFORE INSERT ON public.team_locations FOR EACH ROW EXECUTE FUNCTION public.refuse_when_module_off('team', 'hours');
 
 CREATE TRIGGER a1_module_off BEFORE INSERT ON public.team_strategic_notes FOR EACH ROW EXECUTE FUNCTION public.refuse_when_module_off('team', 'scouting.scout,scouting.pit_scout,scouting.pit_data');
 
@@ -7678,6 +7798,8 @@ CREATE TRIGGER aa_orphan_freeze BEFORE INSERT OR DELETE OR UPDATE ON public.team
 
 CREATE TRIGGER aa_orphan_freeze BEFORE INSERT OR DELETE OR UPDATE ON public.team_files FOR EACH ROW EXECUTE FUNCTION public.guard_orphaned_team();
 
+CREATE TRIGGER aa_orphan_freeze BEFORE INSERT OR DELETE OR UPDATE ON public.team_locations FOR EACH ROW EXECUTE FUNCTION public.guard_orphaned_team();
+
 CREATE TRIGGER aa_orphan_freeze BEFORE INSERT OR DELETE OR UPDATE ON public.team_members FOR EACH ROW EXECUTE FUNCTION public.guard_orphaned_team();
 
 CREATE TRIGGER aa_orphan_freeze BEFORE INSERT OR DELETE OR UPDATE ON public.team_modules FOR EACH ROW EXECUTE FUNCTION public.guard_orphaned_team();
@@ -7786,6 +7908,8 @@ CREATE TRIGGER content_keywords_check BEFORE INSERT OR UPDATE OF body ON public.
 
 CREATE TRIGGER content_keywords_check BEFORE INSERT OR UPDATE OF title, filename ON public.team_files FOR EACH ROW EXECUTE FUNCTION public.check_content_keywords('title', 'filename');
 
+CREATE TRIGGER content_keywords_check BEFORE INSERT OR UPDATE OF name ON public.team_locations FOR EACH ROW EXECUTE FUNCTION public.check_content_keywords('name');
+
 CREATE TRIGGER content_keywords_check BEFORE INSERT OR UPDATE OF strength, weakness, issues, compatibility, notes, custom_answers ON public.team_strategic_notes FOR EACH ROW EXECUTE FUNCTION public.check_content_keywords('strength', 'weakness', 'issues', 'compatibility', 'notes', 'custom_answers');
 
 CREATE TRIGGER content_keywords_check BEFORE INSERT OR UPDATE OF bio ON public.teams FOR EACH ROW EXECUTE FUNCTION public.check_content_keywords('bio');
@@ -7817,6 +7941,8 @@ CREATE TRIGGER idea_members_no_mentors BEFORE INSERT ON public.idea_members FOR 
 CREATE TRIGGER inventory_items_set_updated_at BEFORE UPDATE ON public.inventory_items FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
 CREATE TRIGGER invite_links_cap BEFORE INSERT ON public.invite_links FOR EACH ROW EXECUTE FUNCTION public.enforce_invite_link_cap();
+
+CREATE TRIGGER kiosk_location_check BEFORE INSERT OR UPDATE OF location_id ON public.kiosk_sessions FOR EACH ROW EXECUTE FUNCTION public.kiosk_location_check();
 
 CREATE TRIGGER match_form_versions_guard BEFORE DELETE OR UPDATE ON public.match_form_versions FOR EACH ROW EXECUTE FUNCTION public.match_form_versions_guard();
 
@@ -7896,6 +8022,8 @@ CREATE TRIGGER scouting_entries_identity_lock BEFORE UPDATE ON public.scouting_e
 
 CREATE TRIGGER signin_immutability BEFORE INSERT OR UPDATE ON public.signins FOR EACH ROW EXECUTE FUNCTION public.protect_signin_columns();
 
+CREATE TRIGGER signin_location_fill BEFORE INSERT OR UPDATE OF location_id ON public.signins FOR EACH ROW EXECUTE FUNCTION public.signin_location_fill();
+
 CREATE TRIGGER sub_team_members_added_notify AFTER INSERT ON public.sub_team_members FOR EACH ROW EXECUTE FUNCTION public.notify_added_to_sub_team();
 
 CREATE TRIGGER sub_team_members_removed_notify AFTER DELETE ON public.sub_team_members FOR EACH ROW EXECUTE FUNCTION public.notify_removed_from_sub_team();
@@ -7913,6 +8041,8 @@ CREATE TRIGGER team_claim_declined_schedule_deletion AFTER UPDATE OF status ON p
 CREATE TRIGGER team_claims_refuse_internal BEFORE INSERT OR UPDATE OF team_number ON public.team_claims FOR EACH ROW EXECUTE FUNCTION public.refuse_internal_team_claim();
 
 CREATE TRIGGER team_claims_review_fields_immutable BEFORE UPDATE ON public.team_claims FOR EACH ROW EXECUTE FUNCTION public.protect_claim_review_fields();
+
+CREATE TRIGGER team_locations_limit BEFORE INSERT OR UPDATE OF archived_at ON public.team_locations FOR EACH ROW EXECUTE FUNCTION public.team_locations_limit();
 
 CREATE TRIGGER team_member_insert_channel AFTER INSERT ON public.team_members FOR EACH ROW EXECUTE FUNCTION public.on_team_member_insert();
 
@@ -8224,6 +8354,9 @@ ALTER TABLE ONLY public.kiosk_sessions
     ADD CONSTRAINT kiosk_sessions_ended_by_fkey FOREIGN KEY (ended_by) REFERENCES public.profiles(id) ON DELETE SET NULL;
 
 ALTER TABLE ONLY public.kiosk_sessions
+    ADD CONSTRAINT kiosk_sessions_location_id_fkey FOREIGN KEY (location_id) REFERENCES public.team_locations(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.kiosk_sessions
     ADD CONSTRAINT kiosk_sessions_meeting_id_fkey FOREIGN KEY (meeting_id) REFERENCES public.meetings(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.kiosk_sessions
@@ -8497,6 +8630,9 @@ ALTER TABLE ONLY public.signins
     ADD CONSTRAINT signins_kiosk_session_id_fkey FOREIGN KEY (kiosk_session_id) REFERENCES public.kiosk_sessions(id) ON DELETE SET NULL;
 
 ALTER TABLE ONLY public.signins
+    ADD CONSTRAINT signins_location_id_fkey FOREIGN KEY (location_id) REFERENCES public.team_locations(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.signins
     ADD CONSTRAINT signins_meeting_id_fkey FOREIGN KEY (meeting_id) REFERENCES public.meetings(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.signins
@@ -8570,6 +8706,12 @@ ALTER TABLE ONLY public.team_files
 
 ALTER TABLE ONLY public.team_files
     ADD CONSTRAINT team_files_uploader_id_fkey FOREIGN KEY (uploader_id) REFERENCES public.profiles(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.team_locations
+    ADD CONSTRAINT team_locations_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.profiles(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.team_locations
+    ADD CONSTRAINT team_locations_team_number_fkey FOREIGN KEY (team_number) REFERENCES public.teams(team_number) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.team_members
     ADD CONSTRAINT team_members_mentor_offered_by_fkey FOREIGN KEY (mentor_offered_by) REFERENCES public.profiles(id) ON DELETE SET NULL;
@@ -8782,6 +8924,8 @@ CREATE POLICY auditor_no_delete ON public.team_claims AS RESTRICTIVE FOR DELETE 
 
 CREATE POLICY auditor_no_delete ON public.team_files AS RESTRICTIVE FOR DELETE TO authenticated USING ((NOT ( SELECT public.caller_is_auditor() AS caller_is_auditor)));
 
+CREATE POLICY auditor_no_delete ON public.team_locations AS RESTRICTIVE FOR DELETE TO authenticated USING ((NOT ( SELECT public.caller_is_auditor() AS caller_is_auditor)));
+
 CREATE POLICY auditor_no_delete ON public.team_members AS RESTRICTIVE FOR DELETE TO authenticated USING ((NOT ( SELECT public.caller_is_auditor() AS caller_is_auditor)));
 
 CREATE POLICY auditor_no_delete ON public.team_strategic_notes AS RESTRICTIVE FOR DELETE TO authenticated USING ((NOT ( SELECT public.caller_is_auditor() AS caller_is_auditor)));
@@ -8910,6 +9054,8 @@ CREATE POLICY auditor_no_insert ON public.team_claims AS RESTRICTIVE FOR INSERT 
 
 CREATE POLICY auditor_no_insert ON public.team_files AS RESTRICTIVE FOR INSERT TO authenticated WITH CHECK ((NOT ( SELECT public.caller_is_auditor() AS caller_is_auditor)));
 
+CREATE POLICY auditor_no_insert ON public.team_locations AS RESTRICTIVE FOR INSERT TO authenticated WITH CHECK ((NOT ( SELECT public.caller_is_auditor() AS caller_is_auditor)));
+
 CREATE POLICY auditor_no_insert ON public.team_members AS RESTRICTIVE FOR INSERT TO authenticated WITH CHECK ((NOT ( SELECT public.caller_is_auditor() AS caller_is_auditor)));
 
 CREATE POLICY auditor_no_insert ON public.team_strategic_notes AS RESTRICTIVE FOR INSERT TO authenticated WITH CHECK ((NOT ( SELECT public.caller_is_auditor() AS caller_is_auditor)));
@@ -9037,6 +9183,8 @@ CREATE POLICY auditor_no_update ON public.task_comments AS RESTRICTIVE FOR UPDAT
 CREATE POLICY auditor_no_update ON public.team_claims AS RESTRICTIVE FOR UPDATE TO authenticated USING ((NOT ( SELECT public.caller_is_auditor() AS caller_is_auditor)));
 
 CREATE POLICY auditor_no_update ON public.team_files AS RESTRICTIVE FOR UPDATE TO authenticated USING ((NOT ( SELECT public.caller_is_auditor() AS caller_is_auditor)));
+
+CREATE POLICY auditor_no_update ON public.team_locations AS RESTRICTIVE FOR UPDATE TO authenticated USING ((NOT ( SELECT public.caller_is_auditor() AS caller_is_auditor)));
 
 CREATE POLICY auditor_no_update ON public.team_members AS RESTRICTIVE FOR UPDATE TO authenticated USING ((NOT ( SELECT public.caller_is_auditor() AS caller_is_auditor)));
 
@@ -9438,6 +9586,8 @@ CREATE POLICY module_gate ON public.task_comments AS RESTRICTIVE TO anon, authen
 
 CREATE POLICY module_gate ON public.team_files AS RESTRICTIVE TO anon, authenticated USING (public.module_on_team_file(team_number, context, context_id)) WITH CHECK (public.module_on_team_file(team_number, context, context_id));
 
+CREATE POLICY module_gate ON public.team_locations AS RESTRICTIVE TO anon, authenticated USING (public.team_module_on(team_number, 'hours'::text)) WITH CHECK (public.team_module_on(team_number, 'hours'::text));
+
 CREATE POLICY module_gate ON public.team_strategic_notes AS RESTRICTIVE TO anon, authenticated USING (public.team_any_on(team_number, ARRAY['scouting.scout'::text, 'scouting.pit_scout'::text, 'scouting.pit_data'::text])) WITH CHECK (public.team_any_on(team_number, ARRAY['scouting.scout'::text, 'scouting.pit_scout'::text, 'scouting.pit_data'::text]));
 
 CREATE POLICY module_gate_delete ON public.match_form_versions AS RESTRICTIVE FOR DELETE TO anon, authenticated USING (public.team_module_on(team_number, 'scouting.match_form'::text));
@@ -9834,6 +9984,14 @@ CREATE POLICY team_files_select ON public.team_files FOR SELECT TO authenticated
    FROM public.team_members
   WHERE ((team_members.team_number = team_files.team_number) AND (team_members.user_id = ( SELECT auth.uid() AS uid)) AND (team_members.role <> 'pending_mentor'::public.team_role)))) AND ((context <> 'chat'::text) OR public.can_read_chat_file(id))));
 
+ALTER TABLE public.team_locations ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY team_locations_insert ON public.team_locations FOR INSERT TO authenticated WITH CHECK ((public.is_team_adult(team_number) AND (archived_at IS NULL) AND (created_by = ( SELECT auth.uid() AS uid))));
+
+CREATE POLICY team_locations_read ON public.team_locations FOR SELECT TO authenticated USING (public.is_team_member(team_number));
+
+CREATE POLICY team_locations_update ON public.team_locations FOR UPDATE TO authenticated USING (public.is_team_adult(team_number)) WITH CHECK (public.is_team_adult(team_number));
+
 ALTER TABLE public.team_members ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.team_modules ENABLE ROW LEVEL SECURITY;
@@ -9988,9 +10146,9 @@ GRANT ALL ON FUNCTION public.clear_reactions_on_unsend() TO service_role;
 REVOKE ALL ON FUNCTION public.clear_student_lead_on_role_change() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.clear_student_lead_on_role_change() TO service_role;
 
-REVOKE ALL ON FUNCTION public.clock_in_with_code(p_code text, p_sub_team uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.clock_in_with_code(p_code text, p_sub_team uuid) TO authenticated;
-GRANT ALL ON FUNCTION public.clock_in_with_code(p_code text, p_sub_team uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.clock_in_with_code(p_code text, p_location uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.clock_in_with_code(p_code text, p_location uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.clock_in_with_code(p_code text, p_location uuid) TO service_role;
 
 REVOKE ALL ON FUNCTION public.close_due_meetings() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.close_due_meetings() TO service_role;
@@ -10139,6 +10297,9 @@ GRANT ALL ON FUNCTION public.kiosk_info(p_token text) TO authenticated;
 GRANT ALL ON FUNCTION public.kiosk_info(p_token text) TO service_role;
 GRANT ALL ON FUNCTION public.kiosk_info(p_token text) TO anon;
 
+REVOKE ALL ON FUNCTION public.kiosk_location_check() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.kiosk_location_check() TO service_role;
+
 REVOKE ALL ON FUNCTION public.kiosk_lookup(p_token text, OUT kiosk_id uuid, OUT team_number integer, OUT meeting_id uuid, OUT state text, OUT opens_at timestamp with time zone, OUT closes_at timestamp with time zone, OUT meeting_title text, OUT require_pin boolean) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.kiosk_lookup(p_token text, OUT kiosk_id uuid, OUT team_number integer, OUT meeting_id uuid, OUT state text, OUT opens_at timestamp with time zone, OUT closes_at timestamp with time zone, OUT meeting_title text, OUT require_pin boolean) TO service_role;
 
@@ -10152,9 +10313,9 @@ GRANT ALL ON FUNCTION public.kiosk_sign(p_token text, p_user uuid, p_action text
 GRANT ALL ON FUNCTION public.kiosk_sign(p_token text, p_user uuid, p_action text, p_pin text) TO service_role;
 GRANT ALL ON FUNCTION public.kiosk_sign(p_token text, p_user uuid, p_action text, p_pin text) TO anon;
 
-REVOKE ALL ON FUNCTION public.kiosk_start(p_meeting uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.kiosk_start(p_meeting uuid) TO authenticated;
-GRANT ALL ON FUNCTION public.kiosk_start(p_meeting uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.kiosk_start(p_meeting uuid, p_location uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.kiosk_start(p_meeting uuid, p_location uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.kiosk_start(p_meeting uuid, p_location uuid) TO service_role;
 
 REVOKE ALL ON FUNCTION public.kiosk_stop(p_kiosk uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.kiosk_stop(p_kiosk uuid) TO authenticated;
@@ -10162,6 +10323,9 @@ GRANT ALL ON FUNCTION public.kiosk_stop(p_kiosk uuid) TO service_role;
 
 REVOKE ALL ON FUNCTION public.kiosk_window(p_starts timestamp with time zone, p_started timestamp with time zone, p_ends timestamp with time zone, OUT opens_at timestamp with time zone, OUT closes_at timestamp with time zone) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.kiosk_window(p_starts timestamp with time zone, p_started timestamp with time zone, p_ends timestamp with time zone, OUT opens_at timestamp with time zone, OUT closes_at timestamp with time zone) TO service_role;
+
+REVOKE ALL ON FUNCTION public.location_choice(p_team integer, p_location uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.location_choice(p_team integer, p_location uuid) TO service_role;
 
 REVOKE ALL ON FUNCTION public.lock_decided_hour_adjustment() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.lock_decided_hour_adjustment() TO service_role;
@@ -10535,6 +10699,9 @@ GRANT ALL ON FUNCTION public.set_team_module(p_team integer, p_module text, p_on
 REVOKE ALL ON FUNCTION public.set_updated_at() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.set_updated_at() TO service_role;
 
+REVOKE ALL ON FUNCTION public.signin_location_fill() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.signin_location_fill() TO service_role;
+
 REVOKE ALL ON FUNCTION public.student_notices_on_raw(p_team integer, p_user uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.student_notices_on_raw(p_team integer, p_user uuid) TO service_role;
 
@@ -10573,6 +10740,9 @@ GRANT ALL ON FUNCTION public.team_has_rows(p_table text, p_team integer) TO serv
 REVOKE ALL ON FUNCTION public.team_is_read_only(p_team integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.team_is_read_only(p_team integer) TO authenticated;
 GRANT ALL ON FUNCTION public.team_is_read_only(p_team integer) TO service_role;
+
+REVOKE ALL ON FUNCTION public.team_locations_limit() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.team_locations_limit() TO service_role;
 
 GRANT ALL ON FUNCTION public.team_member_role_model_perms() TO authenticated;
 GRANT ALL ON FUNCTION public.team_member_role_model_perms() TO service_role;
@@ -11663,6 +11833,15 @@ GRANT ALL ON TABLE public.team_files TO service_role;
 
 
 
+
+GRANT ALL ON TABLE public.team_locations TO service_role;
+GRANT SELECT,INSERT ON TABLE public.team_locations TO authenticated;
+
+GRANT UPDATE(name) ON TABLE public.team_locations TO authenticated;
+
+GRANT UPDATE(sort) ON TABLE public.team_locations TO authenticated;
+
+GRANT UPDATE(archived_at) ON TABLE public.team_locations TO authenticated;
 
 GRANT SELECT ON TABLE public.team_members TO anon;
 GRANT SELECT,INSERT,DELETE ON TABLE public.team_members TO authenticated;

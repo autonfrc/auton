@@ -60,8 +60,8 @@
     "https://esm.sh/@supabase/supabase-js@2.117.3": "614f9e550b12b4be7054f947cc4949ebcc0eceeb8e83f7e226cc875356e9b126",
     "https://esm.sh/@supabase/supabase-js@2.117.3/denonext/dist/tracingRegistry.mjs": "35eb109fb8d0e8b4293e950b919ae70d8a2afce6c79d49b297026de53900b258",
     "https://esm.sh/@supabase/supabase-js@2.117.3/denonext/supabase-js.mjs": "b23a6c0ee00e0b482d0ffdd31844ca2751d4dddc50411a8d7c15c6bccc505cee",
-    "https://esm.sh/fflate@0.8.2": "e0cdd268850b4eac9ef9f188a3b4c5c9dd3ebd0f66c4006a13911b2a0c0512bb",
-    "https://esm.sh/fflate@0.8.2/denonext/fflate.mjs": "84afaa7491d754b566dd8608dcc784e7fdd4f0342e2c5b0bd1442e77782ec1a2",
+    "https://esm.sh/fflate@0.8.4": "2ec5fb8d671a1160ef43f467863ebbc697852407155ceecb13ae9698ab08cb28",
+    "https://esm.sh/fflate@0.8.4/denonext/fflate.mjs": "b54747bf11b552ae96ffba4b2a3fd4adc1690e26e3c8068976ef3def4c5b992c",
     "https://esm.sh/iceberg-js@0.8.1/denonext/iceberg-js.mjs": "d839d81a2e3966500ca2cdd0c1cb458e9608bacfc91f7bb67a69b2e878dcdb4f",
     "https://esm.sh/iceberg-js@0.8.1?target=denonext": "58c849d7fe2bf4eca4a84eb501e83c161a7d8c34ca1bec15a962b3bec3062633",
     "https://esm.sh/tslib@2.8.1/denonext/tslib.mjs": "c38da5dd6da6281964435002ce204cd586634fe3bdfb24a0ee116f48cf3292e9"

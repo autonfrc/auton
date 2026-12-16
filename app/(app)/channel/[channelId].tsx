@@ -232,6 +232,7 @@ export default function ChannelScreen() {
   const [openMessageMenuId, setOpenMessageMenuId] = useState<string | null>(null)
 
   const listRef      = useRef<FlatList<Message>>(null)
+  const stickMessages = useStickToBottom(listRef)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const inputRef     = useRef<ViewRef_TextInput>(null)
 
@@ -683,6 +684,7 @@ export default function ChannelScreen() {
           <FlatList
             ref={listRef}
             {...({ dataSet: { wsContain: 'y' } } as object)}
+            {...stickMessages}
             data={messages}
             keyExtractor={(m) => m.id}
             renderItem={({ item, index }) => (
@@ -753,6 +755,7 @@ export default function ChannelScreen() {
 
         {/* ── Regular channel input area ── */}
         {!isAnnouncementsChannel && (
+          <ComposerBar phone={screenWidth < 768}>
           <View style={[S.inputRow, {
             backgroundColor: cv('var(--panel-raised)', SURFACE_ALT) as any,
             borderWidth: 1,
@@ -878,6 +881,7 @@ export default function ChannelScreen() {
               </View>
             </>)}
           </View>
+          </ComposerBar>
         )}
       </KeyboardAvoidingView>
 
@@ -958,6 +962,50 @@ function SkeletonMessageList() {
           </View>
         </View>
       ))}
+    </View>
+  )
+}
+
+// ── Stay on the newest message (owner, 2026-12-16) ────────────────────────────
+// When the list's own height shrinks (the keyboard opening) and it was at the
+// newest message, it stays there instead of leaving the newest messages under
+// the composer.
+function useStickToBottom<T>(listRef: RefObject<FlatList<T> | null>) {
+  const atBottom = useRef(true)
+  const lastH = useRef(0)
+  const onScroll = useCallback((e: { nativeEvent: { contentOffset: { y: number }; contentSize: { height: number }; layoutMeasurement: { height: number } } }) => {
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent
+    atBottom.current = contentSize.height - (contentOffset.y + layoutMeasurement.height) < 48
+  }, [])
+  const onLayout = useCallback((e: { nativeEvent: { layout: { height: number } } }) => {
+    const h = e.nativeEvent.layout.height
+    const shrank = lastH.current > 0 && h < lastH.current
+    lastH.current = h
+    if (shrank && atBottom.current) requestAnimationFrame(() => listRef.current?.scrollToOffset({ offset: 999999, animated: false }))
+  }, [listRef])
+  return { onScroll, onLayout, scrollEventThrottle: 32 }
+}
+
+// ── Composer bar (owner, 2026-12-16) ──────────────────────────────────────────
+// On a phone the composer is a bar flush with the bottom of the screen: its
+// background runs into the safe area (under the rounded corners and the home
+// indicator) and the input sits just above the home indicator (--sab, the
+// bottom inset, 0 while the keyboard is open; app/+html.tsx). Wider screens
+// keep the floating box, raised by the inset (an iPad's home indicator).
+function ComposerBar({ phone, children }: { phone: boolean; children: ReactNode }) {
+  if (!IS_WEB) return <>{children}</>
+  if (!phone) return <View style={{ paddingBottom: 'var(--sab, 0px)' } as any}>{children}</View>
+  return (
+    <View
+      {...({ dataSet: { composerBar: '1' } } as object)}
+      style={{
+        marginHorizontal: -16, paddingHorizontal: 12, paddingTop: 8,
+        paddingBottom: 'calc(8px + var(--sab, 0px))' as any,
+        backgroundColor: cv('var(--panel)', theme.colors.surface) as any,
+        borderTopWidth: 1, borderTopColor: cv('var(--border)', BORDER) as any,
+      }}
+    >
+      {children}
     </View>
   )
 }
@@ -1083,7 +1131,6 @@ function PollBuilder({ draft, onChange, footer }: { draft: PollDraft; onChange: 
         value={draft.question}
         onChangeText={t => onChange({ ...draft, question: t })}
         placeholder="Poll question"
-        autoFocus
       />
 
       <PollFieldLabel>Type</PollFieldLabel>
@@ -1279,6 +1326,7 @@ type AnnouncementsViewProps = {
 
 function AnnouncementsView({ teamNumber, channelId, canPost, isMentor, userId, highlightId }: AnnouncementsViewProps) {
   const { items, loading, dismissedIds, dismiss, sendAnnouncement, updateAnnouncement, deleteAnnouncement } = useAnnouncements(teamNumber)
+  const { width: screenWidth } = useSsrSafeWindowDimensions()
   const { polls, votes, vote, closePoll, reload: reloadPolls } = usePolls(channelId, userId)
   const [pollErr, setPollErr] = useState<string | null>(null)
   // Unsent announcement text stays as a draft (memory only; lib/pageState.ts).
@@ -1297,6 +1345,7 @@ function AnnouncementsView({ teamNumber, channelId, canPost, isMentor, userId, h
   const [annEditError, setAnnEditError] = useState<string | null>(null)
   const [litId, setLitId] = useState<string | null>(null)
   const listRef = useRef<FlatList<AnnouncementItem>>(null)
+  const stickItems = useStickToBottom(listRef)
   // Guards against re-triggering the scroll/flash on every items update (e.g.
   // realtime inserts) once a given highlightId has already been handled.
   // highlightId itself is not available on the very first render — expo-router
@@ -1426,6 +1475,7 @@ function AnnouncementsView({ teamNumber, channelId, canPost, isMentor, userId, h
         <FlatList
           ref={listRef}
           {...({ dataSet: { wsContain: 'y' } } as object)}
+          {...stickItems}
           style={{ flex: 1 }}
           data={items}
           keyExtractor={item => item.id}
@@ -1496,7 +1546,8 @@ function AnnouncementsView({ teamNumber, channelId, canPost, isMentor, userId, h
           sidebar's bottom edge (both measured at y=890) — inputRow's shared
           paddingBottom:5 was holding the visible bubble 5px short of it.
           Chat keeps the shared inputRow padding — this is announcements-only. */}
-      <View style={[S.inputRow, { backgroundColor: cv('var(--bg)', BG) as any, paddingLeft: 0, paddingRight: 0, paddingBottom: 0 }]}>
+      <ComposerBar phone={screenWidth < 768}>
+      <View style={[S.inputRow, { backgroundColor: 'transparent', paddingLeft: 0, paddingRight: 0, paddingBottom: 0 }]}>
         <AuditorNotice teamNumber={teamNumber} style={{ paddingBottom: 6 }} />
         {/* Outside the canPost branch on purpose: members vote too, and a
             failed vote must be visible to someone who can't post. */}
@@ -1571,6 +1622,7 @@ function AnnouncementsView({ teamNumber, channelId, canPost, isMentor, userId, h
           </View>
         )}
       </View>
+      </ComposerBar>
 
       {menuItem && (
         <AnnouncementMenu

@@ -50,6 +50,8 @@ const START_ERRORS: Record<string, string> = {
   too_late: 'The kiosk window for this meeting has passed. It closes 2 hours after the scheduled end.',
   too_many: 'This meeting already has 5 kiosks running. Stop one first.',
   not_signed_in: 'Sign in again first.',
+  location_required: 'Pick the location this kiosk is at.',
+  bad_location: 'That location is no longer in use. Pick another.',
 }
 
 // Starts the kiosk and signs this device out; the caller then goes to /kiosk. Owner,
@@ -58,13 +60,14 @@ const START_ERRORS: Record<string, string> = {
 // then cleared from the device, and the kiosk key is stored only once no session is left.
 const NOT_SIGNED_OUT = 'Could not sign you out on this device, so the kiosk was not started. Check the connection and try again.'
 
-export async function startKiosk(meetingId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function startKiosk(meetingId: string, locationId: string | null = null): Promise<{ ok: true } | { ok: false; error: string }> {
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return { ok: false, error: START_ERRORS.not_signed_in }
   // Signing out deletes what this device keeps for the starter: never unsent entries.
   if ((await queuedFor(session.user.id)).length) return { ok: false, error: WAITING }
   try { await saveKioskToken('0'); await clearKioskToken() } catch { return { ok: false, error: NO_STORAGE } }
-  const { data, error } = await supabase.rpc('kiosk_start', { p_meeting: meetingId })
+  // Every sign-in on this kiosk gets this location (migration 204).
+  const { data, error } = await supabase.rpc('kiosk_start', { p_meeting: meetingId, p_location: locationId })
   if (error) return { ok: false, error: 'Could not start the kiosk. Try again.' }
   const r = data as { ok: boolean; token?: string; kiosk_id?: string; error?: string }
   if (!r?.ok || !r.token || !TOKEN_RE.test(r.token)) {
@@ -114,6 +117,7 @@ export type KioskInfo = {
   opens_at?: string
   closes_at?: string
   require_pin?: boolean
+  location_name?: string | null
 }
 
 export async function kioskInfo(token: string): Promise<KioskInfo | null> {

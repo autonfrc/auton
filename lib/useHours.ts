@@ -14,9 +14,10 @@ export type Signin = {
   clock_in_at: string
   clock_out_at: string | null
   auto_closed: boolean
-  sub_team_id: string | null
+  sub_team_id: string | null   // no longer written (migration 204); kept with its data
+  location_id?: string | null
+  location_name?: string | null // the location's name when the sign-in was made (204)
   meetings?: { title: string; starts_at: string; season: number; team_number: number } | null
-  sub_teams?: { id: string; name: string; color: string | null } | null
 }
 
 export type HourAdjustment = {
@@ -45,12 +46,9 @@ export type TimelineItem =
       // Signed out automatically (End Meeting, the end-time close or Sign Out
       // Everyone), not by the person: signins.auto_closed.
       autoClosed?: boolean
-      // Optional: only MemberView's own local timeline builder populates
-      // these (for the sub-team breakdown/filter). fetchUserTimeline's
-      // admin-expanded-row timeline below does not set them, and every
-      // TimelineRow read of them is optional-chained accordingly.
-      subTeamId?: string | null
-      subTeamName?: string | null
+      // Optional: only MemberView's own local timeline builder sets it (for
+      // the location breakdown/filter, migration 204).
+      locationName?: string | null
     }
   | {
       type: 'adjustment'
@@ -133,7 +131,7 @@ export function useMySignins(userId: string | null, teamNumber: number | null): 
     const [signinsRes, adjRes] = await Promise.all([
       supabase
         .from('signins')
-        .select('*, meetings(title, starts_at, season, team_number), sub_teams(id, name, color)')
+        .select('*, meetings(title, starts_at, season, team_number)')
         .eq('user_id', userId)
         .order('clock_in_at', { ascending: false }),
       supabase

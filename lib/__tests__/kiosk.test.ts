@@ -45,7 +45,7 @@ describe('startKiosk', () => {
     kv.set('auton:dc:someone-else:1:meetings', '[]')
     mockRpc.mockResolvedValueOnce({ data: { ok: true, token: TOKEN, kiosk_id: 'k1' }, error: null })
     await expect(startKiosk('m1')).resolves.toEqual({ ok: true })
-    expect(mockRpc).toHaveBeenCalledWith('kiosk_start', { p_meeting: 'm1' })
+    expect(mockRpc).toHaveBeenCalledWith('kiosk_start', { p_meeting: 'm1', p_location: null })
     expect(await loadKioskToken()).toBe(TOKEN)
     expect(kv.get('auton:dc:starter-id:900040:meetings')).toBeNull()
     expect(kv.get('auton:dc:someone-else:1:meetings')).toBeNull()

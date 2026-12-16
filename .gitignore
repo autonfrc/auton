@@ -85,3 +85,6 @@ scripts/bench/*.json
 
 # Test Supabase project (yourtestprojectref): keys and fixture logins. Never commit.
 .env.testproject
+
+# Jest coverage reports
+coverage/

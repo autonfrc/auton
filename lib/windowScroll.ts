@@ -74,6 +74,7 @@ function syncLock() {
   const fill = !!page && page.hasAttribute('data-ws-fill')
   const modal = Array.prototype.some.call(document.querySelectorAll('[aria-modal="true"]'), visible)
   setClass(html, 'ws-lock', fill || modal)
+  setClass(html, 'ws-fillpage', fill)
   setClass(html, 'ws-modal', modal)
   setBodyLock(modal)
   // A fill screen ends at the window's bottom: its height is the window minus
@@ -81,8 +82,13 @@ function syncLock() {
   // and the desktop shell's 10px bottom padding.
   if (fill && page) {
     const side = document.querySelector('[data-ws-side]')
-    const top = page.getBoundingClientRect().top + window.scrollY
-    html.style.setProperty('--ws-fill-off', `${Math.max(0, Math.round(top)) + (side && visible(side) ? 10 : 0)}px`)
+    // Measured from #root, so it stays right while #root follows the visual
+    // viewport with the keyboard open (app/+html.tsx, lib/safeArea.ts).
+    const root = document.getElementById('root')
+    const top = page.getBoundingClientRect().top - (root ? root.getBoundingClientRect().top : -window.scrollY)
+    // Not clamped at 0: on a phone the screen starts 2px up (the menu button's
+    // -2px margin), and clamping left a 2px strip under the composer.
+    html.style.setProperty('--ws-fill-off', `${Math.round(top) + (side && visible(side) ? 10 : 0)}px`)
   }
 }
 
@@ -216,7 +222,7 @@ export function useWindowScrollShell(pathname: string): boolean {
       window.removeEventListener('resize', onResize)
       setBodyLock(false)
       mo.disconnect()
-      html.classList.remove('wscroll', 'ws-lock', 'ws-modal')
+      html.classList.remove('wscroll', 'ws-lock', 'ws-modal', 'ws-fillpage')
       if (prevRestoration) history.scrollRestoration = prevRestoration
       html.style.removeProperty('--ws-fill-off')
       html.style.removeProperty('--ws-shift')

@@ -27,6 +27,9 @@ import { RsvpChips, isRsvpOpen, upsertRsvp, type RsvpResponse } from '../../../c
 import { ArrowUpRightIcon } from '../../../components/ui/Icons'
 import { ExtendMeeting } from '../../../components/ui/ExtendMeeting'
 import { startKiosk } from '../../../lib/kiosk'
+import { useTeamLocations } from '../../../lib/locations'
+import { FieldLabel } from '../../../components/ui/FieldLabel'
+import { PickChip } from '../../../components/ui/PickChip'
 import { PAGE_TITLE, titleInset } from '../../../lib/pageHeader'
 import { PageTitle } from '../../../components/ui/PageTitle'
 import { cv } from '../../../lib/cv'
@@ -253,6 +256,13 @@ function RsvpPersonChip({ userId, name, muted }: { userId: string; name: string;
 export default function MeetingDetail() {
   const { id } = useLocalSearchParams<{ id: string }>()
   const { currentMembership, currentTeamNumber } = useTeam()
+  // The kiosk's location (migration 204): required once the team has any;
+  // with one it is chosen.
+  const { active: kioskLocations } = useTeamLocations(currentTeamNumber)
+  const [pickedKioskLocation, setPickedKioskLocation] = useState<string | null>(null)
+  const kioskLocationId = pickedKioskLocation && kioskLocations.some((l) => l.id === pickedKioskLocation)
+    ? pickedKioskLocation
+    : kioskLocations.length === 1 ? kioskLocations[0].id : null
   const modules202 = useTeamModules()
   const { width } = useSsrSafeWindowDimensions()
   // 390 covers iPhone 12/13/14/15/16 base models, but the Pro line's CSS
@@ -479,9 +489,10 @@ export default function MeetingDetail() {
 
   async function handleStartKiosk() {
     if (!meeting) return
-    setKioskBusy(true)
     setKioskError('')
-    const r = await startKiosk(meeting.id)
+    if (kioskLocations.length > 0 && !kioskLocationId) { setKioskError('Pick the location this kiosk is at.'); return }
+    setKioskBusy(true)
+    const r = await startKiosk(meeting.id, kioskLocationId)
     setKioskBusy(false)
     if (!r.ok) { setKioskError(r.error); return }
     setShowKioskConfirm(false)
@@ -940,6 +951,17 @@ export default function MeetingDetail() {
         <ModalBody>
           You will be signed out here, and this device will only sign students in and out of {meeting?.title ?? 'this meeting'}. Leaving kiosk mode needs your password. The kiosk closes by itself 2 hours after the meeting ends.
         </ModalBody>
+        {kioskLocations.length > 0 && (
+          <View style={{ gap: 6 }}>
+            <FieldLabel>Location</FieldLabel>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              {kioskLocations.map((l) => (
+                <PickChip key={l.id} label={l.name} active={kioskLocationId === l.id}
+                  onPress={() => { setPickedKioskLocation(l.id); setKioskError('') }} />
+              ))}
+            </View>
+          </View>
+        )}
       </ModalSheet>
 
       {/* Sign out everyone still here */}
