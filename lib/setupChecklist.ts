@@ -1,5 +1,7 @@
 // "Set up your team" checklist on the team admin's Home (owner, 2026-11-24).
 // Pure, so it is unit-tested: five steps, each ticked off from real counts.
+// The safety contact is optional (owner, 2026-12-16): the team admin always gets
+// safety alerts, so it is labelled Optional and left out of the done count.
 
 export type SetupCounts = {
   mentors: number          // approved mentors (role 'mentor')
@@ -11,7 +13,7 @@ export type SetupCounts = {
 }
 
 export type StepState = 'done' | 'progress' | 'todo'
-export type SetupStep = { key: string; title: string; detail: string; state: StepState; status: string; action: string | null; route: string }
+export type SetupStep = { key: string; title: string; detail: string; state: StepState; status: string; action: string | null; route: string; optional?: boolean }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
@@ -34,8 +36,8 @@ export function setupSteps(c: SetupCounts): SetupStep[] {
     },
     {
       key: 'safety', title: 'Safety contact', detail: 'A mentor or school counselor alerted with you if AUTON flags a message.',
-      state: c.safetyContacts > 0 ? 'done' : 'todo',
-      status: c.safetyContacts > 0 ? `Done · ${plural(c.safetyContacts, 'contact', 'contacts')}` : 'Not started',
+      state: c.safetyContacts > 0 ? 'done' : 'todo', optional: true,
+      status: c.safetyContacts > 0 ? `Done · ${plural(c.safetyContacts, 'contact', 'contacts')}` : 'Optional · not started',
       action: c.safetyContacts > 0 ? null : 'ADD A CONTACT',
       route: '/settings/safety',
     },
@@ -54,5 +56,11 @@ export function setupSteps(c: SetupCounts): SetupStep[] {
       route: '/schedule',
     },
   ]
+}
+
+/** The steps that count: "N of 4 done", and the card goes when all are done. */
+export function requiredProgress(steps: SetupStep[]): { done: number; total: number } {
+  const req = steps.filter((s) => !s.optional)
+  return { done: req.filter((s) => s.state === 'done').length, total: req.length }
 }
 

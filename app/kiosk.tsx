@@ -24,6 +24,7 @@ import {
   clearKioskToken, exitKiosk, fmtTime, kioskInfo, kioskSearch, kioskSign, loadKioskToken,
   type KioskInfo, type KioskPerson, type KioskState,
 } from '../lib/kiosk'
+import type { KioskLocation } from '../lib/kiosk'
 import { TextInput } from '../components/ui/TextInput'
 import { Spinner } from '../components/ui/Spinner'
 import { StatusLED } from '../components/ui/StatusLED'
@@ -53,6 +54,8 @@ const INFO_POLL_MS = 60_000   // re-check the window (expiry, a stop elsewhere)
 type Mode =
   | { kind: 'search' }
   | { kind: 'confirm'; person: KioskPerson }
+  // After the PIN, the student picks where they are (206). The PIN is kept for the second request.
+  | { kind: 'location'; person: KioskPerson; locations: KioskLocation[] }
   | { kind: 'done'; text: string; sub: string }
 
 const RENEW_WARN_DAYS = 5     // an open kiosk warns this long before its key runs out
@@ -98,6 +101,11 @@ export default function Kiosk() {
   const { width } = useSsrSafeWindowDimensions()
   const pad = width <= 390 ? 16 : width < 768 ? 20 : 32
   const big = width >= 768
+  // Header (owner, 2026-12-16): room above the label and below the title, the
+  // top safe-area inset on the web (the Home Screen app draws under the status
+  // bar, viewport-fit=cover), and a title sized for a device across the room.
+  const headPad = width < 768 ? 16 : 24
+  const titleSize = width < 768 ? 22 : width < 1200 ? 26 : 28
 
   const [token, setToken] = useState<string | null | undefined>(undefined)
   const [info, setInfo] = useState<KioskInfo | null>(null)
@@ -214,14 +222,14 @@ export default function Kiosk() {
   }, [mode])
 
   // ── Sign in / out ────────────────────────────────────────────────────────
-  async function sign() {
-    if (mode.kind !== 'confirm' || !token) return
+  async function sign(location: string | null = null) {
+    if ((mode.kind !== 'confirm' && mode.kind !== 'location') || !token) return
     const person = mode.person
     const requirePin = !!info?.require_pin
     if (requirePin && !/^\d{4}$/.test(pin)) { setError('Enter your 4-digit attendance PIN.'); return }
     setSigning(true)
     setError('')
-    const r = await kioskSign(token, person.user_id, person.signed_in ? 'out' : 'in', requirePin ? pin : null)
+    const r = await kioskSign(token, person.user_id, person.signed_in ? 'out' : 'in', requirePin ? pin : null, location)
     setSigning(false)
     if (!r) { setError('Could not reach the server. Check the connection and try again.'); return }
     if (r.ok) {
@@ -238,6 +246,12 @@ export default function Kiosk() {
         return
       }
       noLongerActive(r.state); return
+    }
+    // The PIN was right; now the student picks a location (206). Keep the PIN.
+    if ((r.error === 'location_required' || r.error === 'bad_location') && (r.locations?.length ?? 0) > 0) {
+      setMode({ kind: 'location', person, locations: r.locations ?? [] })
+      if (r.error === 'bad_location') setError('That location is no longer in use. Pick another.')
+      return
     }
     setPin('')
     switch (r.error) {
@@ -357,6 +371,40 @@ export default function Kiosk() {
         <Text style={{ fontFamily: SANS, fontSize: big ? 20 : 17, color: cv('var(--fg)', FG) as any, textAlign: 'center' }}>{mode.sub}</Text>
       </View>
     )
+  } else if (mode.kind === 'location') {
+    const p = mode.person
+    body = (
+      <View style={{ gap: 20, paddingTop: 24 }} testID="kiosk-location-pick">
+        <Text style={{ fontFamily: SANS, fontSize: big ? 36 : 28, fontWeight: '600', color: cv('var(--fg)', FG) as any }}>{p.label}</Text>
+        <Text style={{ fontFamily: SANS, fontSize: big ? 22 : 18, color: cv('var(--fg)', FG) as any }}>Where are you working?</Text>
+        {!!error && (
+          <Text style={{ fontFamily: SANS, fontSize: 15, lineHeight: 21, color: cv('var(--danger)', DANGER) as any }}>{error}</Text>
+        )}
+        <View style={{ gap: 12 }}>
+          {mode.locations.map((l) => (
+            <Pressable
+              key={l.id}
+              onPress={() => void sign(l.id)}
+              disabled={signing}
+              testID={`kiosk-location-${l.id}`}
+              accessibilityRole="button"
+              style={({ pressed }) => ({
+                minHeight: big ? 80 : 68, justifyContent: 'center', paddingHorizontal: 20,
+                borderWidth: 2, borderRadius: theme.radius.control,
+                borderColor: cv('var(--border-str)', BORDER_STR) as any,
+                backgroundColor: cv('var(--panel-raised)', theme.colors.surfaceAlt) as any,
+                opacity: pressed || signing ? 0.7 : 1,
+              })}
+            >
+              <Text numberOfLines={2} style={{ fontFamily: SANS, fontSize: big ? 26 : 22, fontWeight: '600', color: cv('var(--fg)', FG) as any }}>{l.name}</Text>
+            </Pressable>
+          ))}
+        </View>
+        <View style={{ flexDirection: 'row' }}>
+          <Chip label="NOT ME" onPress={backToSearch} testID="kiosk-cancel" />
+        </View>
+      </View>
+    )
   } else if (mode.kind === 'confirm') {
     const p = mode.person
     body = (
@@ -379,7 +427,7 @@ export default function Kiosk() {
               maxLength={4}
               autoFocus
               placeholder="••••"
-              onSubmitEditing={sign}
+              onSubmitEditing={() => void sign()}
               testID="kiosk-pin"
               style={{ fontSize: 28, letterSpacing: 12, textAlign: 'center', maxWidth: 220 }}
               // Deliberately large: keep it out of the 16px touch-screen field rule.
@@ -396,7 +444,7 @@ export default function Kiosk() {
           </Text>
         ) : (
         <Pressable
-          onPress={sign}
+          onPress={() => void sign()}
           disabled={signing}
           testID="kiosk-sign-button"
           accessibilityRole="button"
@@ -486,19 +534,21 @@ export default function Kiosk() {
   return (
     <View style={{ flex: 1, backgroundColor: cv('var(--bg)', BG) as any }}>
       <PageTitleHead title="Sign-in kiosk · AUTON" />
-      <View style={{
+      <View testID="kiosk-header" style={{
         minHeight: 64, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12,
-        paddingHorizontal: pad, borderBottomWidth: 1, borderBottomColor: cv('var(--border)', BORDER) as any,
+        paddingHorizontal: pad, paddingBottom: headPad,
+        paddingTop: (IS_WEB ? `calc(${headPad}px + env(safe-area-inset-top, 0px))` : headPad) as any,
+        borderBottomWidth: 1, borderBottomColor: cv('var(--border)', BORDER) as any,
       }}>
         <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={{ fontFamily: MONO_LABEL, fontSize: 11, letterSpacing: 0.5, color: cv('var(--muted)', MUTED) as any }}>AUTON · SIGN-IN KIOSK</Text>
+          <Text style={{ fontFamily: MONO_LABEL, fontSize: 11, letterSpacing: 0.5, lineHeight: 16, color: cv('var(--muted)', MUTED) as any }}>AUTON · SIGN-IN KIOSK</Text>
           {!!info?.meeting_title && (
-            <Text numberOfLines={1} style={{ fontFamily: SANS, fontSize: 17, fontWeight: '600', color: cv('var(--fg)', FG) as any, marginTop: 2 }}>
+            <Text numberOfLines={1} style={{ fontFamily: SANS, fontSize: titleSize, lineHeight: Math.round(titleSize * 1.25), fontWeight: '600', color: cv('var(--fg)', FG) as any, marginTop: 6 }}>
               {info.meeting_title}
             </Text>
           )}
           {!!info?.location_name && (
-            <Text testID="kiosk-location" numberOfLines={1} style={{ fontFamily: SANS, fontSize: 14, color: cv('var(--muted)', MUTED) as any, marginTop: 2 }}>
+            <Text testID="kiosk-location" numberOfLines={1} style={{ fontFamily: SANS, fontSize: width < 768 ? 15 : 17, color: cv('var(--muted)', MUTED) as any, marginTop: 4 }}>
               {info.location_name}
             </Text>
           )}

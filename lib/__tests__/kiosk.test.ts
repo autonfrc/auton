@@ -27,7 +27,7 @@ jest.mock('../supabase', () => ({
 
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { kv } from '../kv'
-import { clearKioskToken, exitKiosk, kioskSearch, loadKioskToken, startKiosk, startOpenKiosk } from '../kiosk'
+import { clearKioskToken, exitKiosk, kioskSearch, kioskSign, loadKioskToken, startKiosk, startOpenKiosk } from '../kiosk'
 
 const TOKEN = 'a'.repeat(64)
 
@@ -172,5 +172,17 @@ describe('kioskSearch', () => {
   it('reports an ended kiosk as its state', async () => {
     mockRpc.mockResolvedValueOnce({ data: { ok: false, state: 'expired' }, error: null })
     await expect(kioskSearch(TOKEN, 'al')).resolves.toEqual({ state: 'expired' })
+  })
+})
+
+describe('kioskSign (migration 206)', () => {
+  it('sends the student\'s location pick, and none by default', async () => {
+    mockRpc.mockResolvedValueOnce({ data: { ok: true, action: 'signed_in', first_name: 'Al' }, error: null })
+    await kioskSign(TOKEN, 'u1', 'in', '1234', 'loc-1')
+    expect(mockRpc).toHaveBeenLastCalledWith('kiosk_sign', { p_token: TOKEN, p_user: 'u1', p_action: 'in', p_pin: '1234', p_location: 'loc-1' })
+    mockRpc.mockResolvedValueOnce({ data: { ok: false, error: 'location_required', locations: [{ id: 'loc-1', name: 'Shop' }] }, error: null })
+    const r = await kioskSign(TOKEN, 'u1', 'in', '1234')
+    expect(mockRpc).toHaveBeenLastCalledWith('kiosk_sign', { p_token: TOKEN, p_user: 'u1', p_action: 'in', p_pin: '1234', p_location: null })
+    expect(r).toEqual({ ok: false, error: 'location_required', locations: [{ id: 'loc-1', name: 'Shop' }] })
   })
 })

@@ -27,7 +27,7 @@ import { RsvpChips, isRsvpOpen, upsertRsvp, type RsvpResponse } from '../../../c
 import { ArrowUpRightIcon } from '../../../components/ui/Icons'
 import { ExtendMeeting } from '../../../components/ui/ExtendMeeting'
 import { startKiosk } from '../../../lib/kiosk'
-import { useTeamLocations } from '../../../lib/locations'
+import { useKioskLocationPick, useTeamLocations } from '../../../lib/locations'
 import { FieldLabel } from '../../../components/ui/FieldLabel'
 import { PickChip } from '../../../components/ui/PickChip'
 import { PAGE_TITLE, titleInset } from '../../../lib/pageHeader'
@@ -259,6 +259,8 @@ export default function MeetingDetail() {
   // The kiosk's location (migration 204): required once the team has any;
   // with one it is chosen.
   const { active: kioskLocations } = useTeamLocations(currentTeamNumber)
+  // Students pick at the kiosk (206): the kiosk itself needs no location.
+  const { pick: studentsPick } = useKioskLocationPick(currentTeamNumber)
   const [pickedKioskLocation, setPickedKioskLocation] = useState<string | null>(null)
   const kioskLocationId = pickedKioskLocation && kioskLocations.some((l) => l.id === pickedKioskLocation)
     ? pickedKioskLocation
@@ -494,9 +496,9 @@ export default function MeetingDetail() {
   async function handleStartKiosk() {
     if (!meeting) return
     setKioskError('')
-    if (kioskLocations.length > 0 && !kioskLocationId) { setKioskError('Pick the location this kiosk is at.'); return }
+    if (!studentsPick && kioskLocations.length > 0 && !kioskLocationId) { setKioskError('Pick the location this kiosk is at.'); return }
     setKioskBusy(true)
-    const r = await startKiosk(meeting.id, kioskLocationId)
+    const r = await startKiosk(meeting.id, studentsPick ? null : kioskLocationId)
     setKioskBusy(false)
     if (!r.ok) { setKioskError(r.error); return }
     setShowKioskConfirm(false)
@@ -955,7 +957,10 @@ export default function MeetingDetail() {
         <ModalBody>
           You will be signed out here, and this device will only sign students in and out of {meeting?.title ?? 'this meeting'}. Leaving kiosk mode needs your password. The kiosk closes by itself 2 hours after the meeting ends.
         </ModalBody>
-        {kioskLocations.length > 0 && (
+        {kioskLocations.length > 0 && studentsPick && (
+          <ModalBody>Each student picks their location when they sign in.</ModalBody>
+        )}
+        {kioskLocations.length > 0 && !studentsPick && (
           <View style={{ gap: 6 }}>
             <FieldLabel>Location</FieldLabel>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>

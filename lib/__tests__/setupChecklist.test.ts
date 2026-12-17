@@ -1,4 +1,4 @@
-import { setupSteps } from '../setupChecklist'
+import { setupSteps, requiredProgress } from '../setupChecklist'
 
 const none = { mentors: 0, pendingMentors: 0, students: 0, safetyContacts: 0, backupAdmin: false, meetings: 0 }
 
@@ -21,5 +21,12 @@ describe('setupSteps', () => {
   it('links each step to where it is done', () => {
     expect(setupSteps(none).map((x) => x.route)).toEqual(['/roster', '/roster', '/settings/safety', '/roster', '/schedule'])
   })
+  it('the safety contact is optional and not counted', () => {
+    const s = setupSteps(none)
+    expect(s.filter((x) => x.optional).map((x) => x.key)).toEqual(['safety'])
+    expect(s[2].status).toBe('Optional · not started')
+    expect(requiredProgress(s)).toEqual({ done: 0, total: 4 })
+    const allButSafety = setupSteps({ mentors: 1, pendingMentors: 0, students: 3, safetyContacts: 0, backupAdmin: true, meetings: 1 })
+    expect(requiredProgress(allButSafety)).toEqual({ done: 4, total: 4 })
+  })
 })
-

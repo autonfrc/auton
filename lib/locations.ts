@@ -82,3 +82,37 @@ export function locationErrorText(code: string | undefined): string | null {
   if (code === 'bad_location') return 'That location is no longer in use. Pick another.'
   return null
 }
+
+/**
+ * Location at kiosks (migration 206, owner 2026-12-16): "set by the kiosk"
+ * (default) or "student picks when signing in". Members read it (the start
+ * dialogs); only the team admin changes it, through set_kiosk_location_pick.
+ */
+export function useKioskLocationPick(teamNumber: number | null | undefined) {
+  const [pick, setPick] = useState(false)
+  const [loaded, setLoaded] = useState(false)
+  const reload = useCallback(async () => {
+    if (!teamNumber) { setPick(false); setLoaded(true); return }
+    const { data, error } = await supabase
+      .from('team_kiosk_settings')
+      .select('location_pick')
+      .eq('team_number', teamNumber)
+      .maybeSingle()
+    if (!error) setPick(!!(data as { location_pick?: boolean } | null)?.location_pick)
+    setLoaded(true)
+  }, [teamNumber])
+  useEffect(() => { void reload() }, [reload])
+  return { pick, loaded, reload }
+}
+
+/** Team admin only; answers '' or a message to show. */
+export async function saveKioskLocationPick(teamNumber: number, on: boolean): Promise<string> {
+  const { data, error } = await supabase.rpc('set_kiosk_location_pick', { p_team: teamNumber, p_on: on })
+  const r = data as { ok?: boolean; error?: string } | null
+  if (error || !r?.ok) {
+    if (r?.error === 'read_only') return 'This team is read-only.'
+    if (r?.error === 'forbidden') return 'Only the team admin can change this.'
+    return 'Could not save. Try again.'
+  }
+  return ''
+}

@@ -365,6 +365,13 @@ html.wscroll [data-ws-below]{top:calc(var(--ws-shift,0px) + 16px)!important}
    measured with the five labels in Krypton: room for the roomiest from 470px,
    step 1 from 410px, step 2 from 372px (iPhones 375 to 430), 11px below. */
 [data-tabfit="team"]{gap:8px}
+/* The visible chips fill the row, and once they stop growing (TAB_CHIP_MAX,
+   wide screens) the group is centred, never left-aligned (owner, 2026-12-16).
+   "safe" falls back to the start when the chips overflow, so nothing is ever
+   cut off unreachably; browsers without it keep the start. A hidden PARENTS
+   chip takes no space (it used to keep an empty slot at the right end). */
+[data-tabfit="team"]{justify-content:flex-start;justify-content:safe center}
+[data-tabfit="team"] [data-tabchip-hidden]{display:none!important}
 [data-tabfit="team"] [data-tabchip]{padding-left:12px!important;padding-right:12px!important}
 [data-tabfit="team"] [data-tabchip-text]{font-size:11px!important;letter-spacing:.5px!important}
 @media (max-width:469px){

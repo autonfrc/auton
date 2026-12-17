@@ -13,7 +13,7 @@ import { theme } from '../../lib/theme'
 import { startOpenKiosk } from '../../lib/kiosk'
 import { fetchMemberNames } from '../../lib/memberNames'
 import { FORMER_MEMBER } from '../../lib/formerMember'
-import { useTeamLocations } from '../../lib/locations'
+import { useKioskLocationPick, useTeamLocations } from '../../lib/locations'
 import {
   clockLabel, correctedTimes, forgotSentence, localClock, openAutoCloseLabel, parseClock,
   useOpenKioskSettings, windowSentence,
@@ -47,6 +47,8 @@ function time(iso: string): string {
 
 export function OpenKioskPanel({ teamNumber }: { teamNumber: number }) {
   const { active: locations, archived } = useTeamLocations(teamNumber)
+  // Students pick at the kiosk (206): the kiosk itself needs no location.
+  const { pick: studentsPick } = useKioskLocationPick(teamNumber)
   const { settings } = useOpenKioskSettings(teamNumber)
   const [kiosks, setKiosks] = useState<RunningKiosk[]>([])
   const [reviews, setReviews] = useState<ReviewRow[]>([])
@@ -95,14 +97,14 @@ export function OpenKioskPanel({ teamNumber }: { teamNumber: number }) {
   }, [locations])
 
   const locationName = (id: string | null) =>
-    [...locations, ...archived].find((l) => l.id === id)?.name ?? 'No location'
+    [...locations, ...archived].find((l) => l.id === id)?.name ?? (locations.length > 0 ? 'Students pick' : 'No location')
   const nameOf = (id: string | null) => (id ? names[id] ?? FORMER_MEMBER : FORMER_MEMBER)
 
   async function start() {
-    if (locations.length > 0 && !pickedLocation) { setStartError('Pick the location this kiosk is at.'); return }
+    if (!studentsPick && locations.length > 0 && !pickedLocation) { setStartError('Pick the location this kiosk is at.'); return }
     setStarting(true)
     setStartError('')
-    const r = await startOpenKiosk(teamNumber, locations.length > 0 ? pickedLocation : null)
+    const r = await startOpenKiosk(teamNumber, !studentsPick && locations.length > 0 ? pickedLocation : null)
     setStarting(false)
     if (!r.ok) { setStartError(r.error); return }
     setStartOpen(false)
@@ -243,7 +245,10 @@ export function OpenKioskPanel({ teamNumber }: { teamNumber: number }) {
           You will be signed out here, and this device will only sign students in and out, with their PIN. Any adult on the team can exit it with their own email and password. It runs for 30 days, and an adult can renew it on the device.
         </ModalBody>
         <ModalBody>{forgotSentence(settings)}</ModalBody>
-        {locations.length > 0 && (
+        {locations.length > 0 && studentsPick && (
+          <ModalBody>Each student picks their location when they sign in.</ModalBody>
+        )}
+        {locations.length > 0 && !studentsPick && (
           <View style={{ gap: 6 }}>
             <FieldLabel>Location</FieldLabel>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>

@@ -142,7 +142,12 @@ export type KioskInfo = {
   /** 'open': not tied to a meeting (205); its key runs out at expires_at. */
   mode?: 'meeting' | 'open'
   expires_at?: string | null
+  /** Students pick their location after the PIN (206): the team's locations in use. */
+  location_pick?: boolean
+  locations?: KioskLocation[]
 }
+
+export type KioskLocation = { id: string; name: string }
 
 export async function kioskInfo(token: string): Promise<KioskInfo | null> {
   const { data, error } = await supabase.rpc('kiosk_info', { p_token: token })
@@ -167,10 +172,12 @@ export async function kioskSearch(token: string, query: string):
 
 export type KioskSignResult =
   | { ok: true; action: 'signed_in' | 'signed_out'; first_name: string; minutes?: number }
-  | { ok: false; state?: KioskState; error?: string; attempts_left?: number; locked_until?: string; signed_in?: boolean }
+  | { ok: false; state?: KioskState; error?: string; attempts_left?: number; locked_until?: string; signed_in?: boolean; locations?: KioskLocation[] }
 
-export async function kioskSign(token: string, userId: string, action: 'in' | 'out', pin: string | null): Promise<KioskSignResult | null> {
-  const { data, error } = await supabase.rpc('kiosk_sign', { p_token: token, p_user: userId, p_action: action, p_pin: pin })
+// location: the student's pick (206); the server answers location_required with
+// the team's locations when the kiosk asks for one and none (or a wrong one) came.
+export async function kioskSign(token: string, userId: string, action: 'in' | 'out', pin: string | null, location: string | null = null): Promise<KioskSignResult | null> {
+  const { data, error } = await supabase.rpc('kiosk_sign', { p_token: token, p_user: userId, p_action: action, p_pin: pin, p_location: location })
   if (error || !data) return null
   return data as KioskSignResult
 }

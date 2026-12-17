@@ -6,7 +6,7 @@ import { theme } from '../../lib/theme'
 import { SANS, MONO_DATA, TAG_TEXT, BUTTON_TEXT, CAPS_LABEL } from '../../lib/fonts'
 import { BUTTON_EDGE, BUTTON_FILL } from '../../lib/buttonStyles'
 import { usePageState } from '../../lib/pageState'
-import { setupSteps, type SetupCounts, type SetupStep, type StepState } from '../../lib/setupChecklist'
+import { setupSteps, requiredProgress, type SetupCounts, type SetupStep, type StepState } from '../../lib/setupChecklist'
 import { Panel, PANEL_TITLE } from './Panel'
 import { ModalSheet } from './ModalSheet'
 import { ModalBtn } from './ModalBtn'
@@ -104,14 +104,15 @@ export function useSetupChecklist(team: number | null, userId: string | null, is
 
   if (!isTeamAdmin || !counts || dismissed !== false) return null
   const steps = setupSteps(counts)
-  if (steps.every((s) => s.state === 'done')) return null
+  const { done, total } = requiredProgress(steps)
+  if (done === total) return null
   return { steps, minimized, setMinimized, dismiss }
 }
 
 type Mk = 'done' | 'current' | 'up'
-/** Current is the first step not done (owner, 2026-12-02); the rest not done are upcoming. */
+/** Current is the first required step not done (owner, 2026-12-02); the rest not done are upcoming. */
 function marksOf(steps: SetupStep[]): Mk[] {
-  const cur = steps.findIndex((x) => x.state !== 'done')
+  const cur = steps.findIndex((x) => x.state !== 'done' && !x.optional)
   return steps.map((x, i) => (x.state === 'done' ? 'done' : i === cur ? 'current' : 'up'))
 }
 
@@ -159,11 +160,12 @@ function Chip({ label, onPress, compact, testID, a11y }: { label: string; onPres
   )
 }
 
-/** Five segments with the same marks as the steps (owner, 2026-12-02). */
+/** One segment per required step, with the same marks as the steps (owner, 2026-12-02; optional left out 2026-12-16). */
 function Progress({ steps, style }: { steps: SetupStep[]; style?: object }) {
+  const marks = marksOf(steps).filter((_, i) => !steps[i].optional)
   return (
     <View style={[{ flexDirection: 'row', gap: 4 }, style]}>
-      {marksOf(steps).map((mk, i) => (
+      {marks.map((mk, i) => (
         <View key={i} style={{ flex: 1, height: 6, borderWidth: 1, borderColor: mk === 'done' ? MUTED : mk === 'current' ? LIVE : EDGE_STR, backgroundColor: mk === 'done' ? MUTED : mk === 'current' ? LIVE : 'transparent' }} />
       ))}
     </View>
@@ -191,19 +193,19 @@ function DismissDialog({ open, onClose, onConfirm }: { open: boolean; onClose: (
 export function SetupChecklist({ steps, grid, minimized, setMinimized, dismiss }: {
   steps: SetupStep[]; grid: boolean; minimized: boolean; setMinimized: (on: boolean) => void; dismiss: () => Promise<string>
 }) {
-  const done = steps.filter((s) => s.state === 'done').length
+  const { done, total } = requiredProgress(steps)
   const marks = marksOf(steps)
   const go = (route: string) => router.push(route as any)
   const [confirm, setConfirm] = useState(false)
-  // A phone header has room for "2/5" only, so the title stays on one line.
+  // A phone header has room for "2/4" only, so the title stays on one line.
   const progress = grid || minimized ? (
     <Text testID="setup-progress">
       <Text style={{ fontFamily: MONO_DATA, fontSize: 14, fontWeight: '600', color: FG }}>{done}</Text>
-      <Text style={{ ...TAG_TEXT, color: MUTED }}>  OF 5 DONE</Text>
+      <Text style={{ ...TAG_TEXT, color: MUTED }}>{`  OF ${total} DONE`}</Text>
     </Text>
   ) : (
     <Text testID="setup-progress" style={{ fontFamily: MONO_DATA, fontSize: 14, fontWeight: '600', color: FG }}>
-      {done}<Text style={{ color: MUTED, fontWeight: '400' }}>/5</Text>
+      {done}<Text style={{ color: MUTED, fontWeight: '400' }}>{`/${total}`}</Text>
     </Text>
   )
   // Minimized (this browser only): one slim bar with the progress and an expand control.
@@ -239,7 +241,7 @@ export function SetupChecklist({ steps, grid, minimized, setMinimized, dismiss }
       >
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: grid ? 16 : 12 }}>
           <Text style={{ flex: 1, fontFamily: SANS, fontSize: 14, lineHeight: 20, color: MUTED }}>
-            Five steps to get your team ready. Each one ticks itself off when it's done.
+            Four steps to get your team ready, and one optional. Each one ticks itself off when it's done.
           </Text>
           {grid && <Progress steps={steps} style={{ width: 220 }} />}
         </View>

@@ -148,9 +148,9 @@ export function KioskPinSettingPanel({ teamNumber }: { teamNumber: number }) {
         })}
       >
         <View style={{ flex: 1, gap: 4 }}>
-          <Text style={{ fontFamily: SANS, fontSize: 15, color: cv('var(--fg)', FG) as any }}>Require PIN at the Kiosk</Text>
+          <Text style={{ fontFamily: SANS, fontSize: 15, color: cv('var(--fg)', FG) as any }}>Require PIN at Meeting Kiosks</Text>
           <Text style={{ fontFamily: SANS, fontSize: 13, lineHeight: 19, color: cv('var(--muted)', MUTED) as any }}>
-            Students enter their own 4-digit attendance PIN to sign in or out at a kiosk. They set it in Settings. Off by default.
+            Students enter their own 4-digit attendance PIN to sign in or out at a meeting kiosk. They set it in Settings. Off by default. Open kiosks always ask for each student's PIN.
           </Text>
         </View>
         <View style={{

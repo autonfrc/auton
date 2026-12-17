@@ -106,7 +106,7 @@ export function PageTabChip({ label, shortLabel, active, onPress, testID, hidden
       onPress={hidden ? undefined : onPress}
       disabled={hidden}
       {...(hidden ? ({ 'aria-hidden': true, focusable: false, tabIndex: -1, accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' } as object) : null)}
-      {...(cssFit && IS_WEB ? ({ dataSet: { tabchip: '1' } } as object) : null)}
+      {...(cssFit && IS_WEB ? ({ dataSet: hidden ? { tabchip: '1', tabchipHidden: '1' } : { tabchip: '1' } } as object) : null)}
       style={({ pressed }) => ({
         flexShrink: 0,
         // The chips share the row's width (owner, 2026-12-15): each grows from
@@ -328,15 +328,15 @@ export function TeamTabNav() {
   const pathname = usePathname()
   const modules = useTeamModules()
   const showParents = useShowParents() && modules.isOn('parents')
-  // PARENTS keeps its slot, hidden, at the end of the row. HOURS sits in the
+  // PARENTS stays in the DOM, hidden and taking no space (CSS, owner 2026-12-16). HOURS sits in the
   // middle, so when the team turns Hours off (feature controls, 202) it leaves
   // the row instead of leaving a gap between ROSTER and SCHEDULE.
   const hiddenItem = (item: { route: string; mentorOnly?: boolean }) => !!item.mentorOnly && !showParents
   const removedItem = (item: { route: string }) => item.route === '/hours' && !modules.isOn('hours')
   return (
-    // Web: always five slots. PARENTS keeps its place (hidden) for everyone
-    // without it, so a phone's chips are the same size whether it shows or not
-    // (owner, 2026-11-15), and the sizes come from CSS breakpoints.
+    // Web: the sizes come from CSS breakpoints (owner, 2026-11-15). A hidden
+    // PARENTS takes no space, so the visible chips fill the row or, at their
+    // maximum width, sit centred (owner, 2026-12-16).
     <PageTabRow cssFit={IS_WEB}>
       {ITEMS
         .filter(item => !removedItem(item) && (IS_WEB || !hiddenItem(item)))
